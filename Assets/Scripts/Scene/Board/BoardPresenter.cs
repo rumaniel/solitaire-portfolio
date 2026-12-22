@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Threading;
 using Component.Board;
+using Component.Card;
 using Cysharp.Threading.Tasks;
 using Data.Audio;
 using Gateway.Snapshot;
+using Model.App;
 using Model.Board;
 using Service.SnapshotService;
 using Model.Game;
@@ -15,11 +17,15 @@ using Scene.Ingame;
 using Scene.Shared;
 using Service.AudioService;
 using Service.BoardGameService;
+using Service.ClipboardService;
+using Service.DeepLinkService;
 using Service.GameService;
 using Service.LocalizationService;
 using Service.RouteService;
+using Service.ShareService;
 using Service.SkinService;
 using Service.StatsService;
+using Service.WinShowService;
 using UnityEngine;
 using VContainer;
 using VContainer.Unity;
@@ -36,12 +42,16 @@ namespace Scene.Board
         [Inject] private IBoardGameServiceFactory BoardGameServiceFactory { get; set; }
         [Inject] private ISessionStatsService SessionStats { get; set; }
         [Inject] private IRouteService RouteService { get; set; }
+        [Inject] private IDeepLinkService DeepLinks { get; set; }
+        [Inject] private IClipboardService ClipboardService { get; set; }
         [Inject] private IAudioService AudioService { get; set; }
         [Inject] private ISkinService SkinService { get; set; }
         [Inject] private ILifetimeStatsService LifetimeStats { get; set; }
         [Inject] private IBoardSnapshotService SnapshotService { get; set; }
         [Inject] private ILocalizationService LocalizationService { get; set; }
+        [Inject] private IAppConfig AppConfig { get; set; }
         [Inject] private ISolvableSeedPrefetchService SeedPrefetch { get; set; }
+        [Inject] private IWinShowService WinShows { get; set; }
 
         private ShellFlowController flow;
         private readonly CompositeDisposable disposable = new();
@@ -67,6 +77,8 @@ namespace Scene.Board
                 SessionStats,
                 LifetimeStats,
                 RouteService,
+                DeepLinks,
+                ClipboardService,
                 LocalizationService,
                 new ShellFlowCallbacks
                 {
@@ -205,6 +217,9 @@ namespace Scene.Board
             gameSubscriptions.Dispose();
             gameSubscriptions = new CompositeDisposable();
 
+            // The outgoing game is gone from here on; Undo stays off until the new deal renders.
+            Shell.SetUndoAvailable(false);
+
             // Reset the HUD + hide panels BEFORE setting game state, so a restore's stats emission is the
             // final word on the HUD (otherwise ResetHud would wipe the restored score/moves back to 0).
             Shell.HideWinPanel();
@@ -280,6 +295,7 @@ namespace Scene.Board
             controller.DespawnAll();
             var state = gameService.CurrentState;
             controller.RenderBoard(state);
+            Shell.SetUndoAvailable(gameService.CanUndo);
             RefreshHighlights(state);
             controller.SetSelection(SelectionSnapshot.Empty);
             prevState = state;
@@ -339,6 +355,8 @@ namespace Scene.Board
 
         private void OnBoardStateChanged(BoardState next)
         {
+            Shell.SetUndoAvailable(BoardGameService.CanUndo);
+
             // undoInProgress → render without the spin-out (undo restores/reverts, it doesn't "remove").
             BoardController.RenderBoard(next, !undoInProgress, BoardGameService.CanRecycle(next));
             RefreshHighlights(next);
@@ -392,21 +410,53 @@ namespace Scene.Board
             HandleGameEndAsync().Forget();
             Shell.SetInputBlocker(true);
             AudioService.Play(AudioCatalog.Game.Win);
-            PlayWinCelebrationAsync().Forget();
+            // The board leaves no finished piles, so the show brings its own deck.
+            Shell.CelebrateWinAsync(WinShows.Next(), Array.Empty<IReadOnlyList<UICard>>(), PrepareWinPanelAsync(), lifeCts.Token).Forget();
         }
 
-        private async UniTaskVoid PlayWinCelebrationAsync()
+        /// <summary>Builds the win panel's content while the show plays.</summary>
+        /// <returns>The call that opens the panel.</returns>
+        private async UniTask<Action> PrepareWinPanelAsync()
         {
-            var ct = lifeCts.Token;
-            try { await Shell.PlayWinEffectAsync(ct); }
-            catch (OperationCanceledException) { return; }
-            catch (Exception e) { Debug.LogException(e); }
-            if (ct.IsCancellationRequested) return;
-
+            // Read the run before awaiting the share text: a new game may reset the session meanwhile.
             var c = SessionStats.Current;
-            var code = GameCode.Encode(currentGameType, BoardGameService.CurrentSeed ?? 0);
-            Shell.ShowWinPanel(c.Score, c.MoveCount, c.ElapsedSeconds, code);
-            Shell.TriggerWin();
+            int score = c.Score;
+            int moves = c.MoveCount;
+            float elapsedSeconds = c.ElapsedSeconds;
+            var gameType = currentGameType;
+            int variant = currentSnapshotKey.VariantId;
+            var seed = BoardGameService.CurrentSeed;
+
+            string code = string.Empty;
+            string shareText = string.Empty;
+            if (ChallengeShareTextBuilder.CanShare(seed))
+            {
+                code = GameCode.Encode(gameType, variant, seed.Value);
+                // Board games keep no undo count, so the text leaves it out.
+                shareText = await BuildChallengeShareTextAsync(gameType, variant, elapsedSeconds, moves, code);
+            }
+
+            return () =>
+            {
+                Shell.ShowWinPanel(score, moves, elapsedSeconds, code, shareText);
+                Shell.TriggerWin();
+            };
+        }
+
+        /// <summary>The challenge text for the win panel; empty when it cannot be built, so the panel still shows.</summary>
+        private async UniTask<string> BuildChallengeShareTextAsync(GameType gameType, int variant, float elapsedSeconds,
+            int moves, string code)
+        {
+            try
+            {
+                return await ChallengeShareTextBuilder.BuildAsync(LocalizationService, gameType, variant, elapsedSeconds,
+                    moves, undoCount: null, code, AppConfig.ChallengePlayUrl);
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                return string.Empty;
+            }
         }
 
         /// <summary>Records the finished session (win, or abandon-loss) into LifetimeStats. The snapshot

@@ -70,6 +70,9 @@ crashlytics-build.properties
 # Packed Addressables
 /[Aa]ssets/[Aa]ddressable[Aa]ssets[Dd]ata/*/*.bin*
 
+# Addressables remote content build output (uploaded to CDN, never committed)
+/ServerData/
+
 # Temporary auto-generated Android Assets
 /[Aa]ssets/[Ss]treamingAssets/aa.meta
 /[Aa]ssets/[Ss]treamingAssets/aa/*
@@ -249,3 +252,6 @@ node_modules/
 
 # Superpowers brainstorm session dir (visual companion mockups)
 .superpowers/
+
+# macOS Finder metadata
+.DS_Store

@@ -41,15 +41,38 @@ namespace Service.SkinService
 
         public async UniTask InitializeAsync()
         {
-            await ApplySkinAsync(ResolveInitialSkinId(), persist: false);
+            var initialId = ResolveInitialSkinId();
+            if (initialId.Equals(DefaultSkinId))
+            {
+                await ApplySkinAsync(DefaultSkinId, persist: false);
+                return;
+            }
+
+            try
+            {
+                await ApplySkinAsync(initialId, persist: false);
+            }
+            catch (Exception e)
+            {
+                // Startup boundary: a saved remote skin whose bundle isn't cached can't load on an
+                // offline cold start, and a null sprite set leaves every card showing the prefab's
+                // placeholder face. Show the bundled default but keep the saved preference so the
+                // next online launch restores it. A failing default is a build bug and propagates.
+                Debug.LogWarning($"[SkinService] Saved skin '{initialId}' failed to load — using default '{DefaultSkinId}'. {e.Message}");
+                await ApplySkinAsync(DefaultSkinId, persist: false);
+            }
         }
 
         public async UniTask SelectSkinAsync(SkinId id)
         {
-            if (id.Equals(currentSkinId.Value) && currentSpriteSet.Value != null)
+            if (IsApplied(id) && IsPersisted(id))
                 return;
             await ApplySkinAsync(id, persist: true);
         }
+
+        private bool IsApplied(SkinId id) => id.Equals(currentSkinId.Value) && currentSpriteSet.Value != null;
+
+        private bool IsPersisted(SkinId id) => preferences.TryLoad(out var saved) && saved.Equals(id);
 
         private SkinId ResolveInitialSkinId()
         {
@@ -70,10 +93,15 @@ namespace Service.SkinService
             await applyGate.WaitAsync();
             try
             {
-                // Re-check the no-op condition INSIDE the gate: an earlier queued call may have
-                // already applied this same id while we were waiting.
-                if (persist && id.Equals(currentSkinId.Value) && currentSpriteSet.Value != null)
+                // Re-check INSIDE the gate: an earlier queued call may have already applied this id.
+                // After a startup fallback the applied skin can differ from the saved one, so an
+                // explicit pick of the applied skin still has to be persisted — without reloading.
+                if (persist && IsApplied(id))
+                {
+                    if (!IsPersisted(id))
+                        preferences.Save(id);
                     return;
+                }
 
                 if (!catalog.TryGet(id, out var entry))
                     throw new KeyNotFoundException($"[SkinService] Skin id '{id}' not found in catalog.");

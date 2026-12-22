@@ -1,0 +1,45 @@
+name: Upload Addressables to R2
+description: >-
+  Multi-pass sync of ServerData/<target> to the R2 bucket with per-type
+  Cache-Control (bundles immutable, catalogs no-cache), archiving the
+  previous catalogs to history/<GITHUB_RUN_ID>/ for rollback first.
+
+inputs:
+  target:
+    description: Build target (Android / WebGL) — both the ServerData subdir and the R2 prefix
+    required: true
+  account-id:
+    description: Cloudflare account id (R2 endpoint host)
+    required: true
+  access-key-id:
+    description: R2 S3-compatible access key id
+    required: true
+  secret-access-key:
+    description: R2 S3-compatible secret access key
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Sync ${{ inputs.target }} to R2
+      shell: bash
+      env:
+        R2_ACCOUNT_ID: ${{ inputs.account-id }}
+        R2_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
+        R2_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
+        TARGET: ${{ inputs.target }}
+      run: |
+        set -euo pipefail
+        # mac runner bootstrap only; other OS runners preinstall aws and the
+        # script errors with a per-OS install hint if it is missing.
+        # awscli persists on the self-hosted runner after the first install (butler pattern).
+        if [ "$(uname -s)" = "Darwin" ]; then
+          export PATH="/opt/homebrew/bin:$PATH"
+          command -v aws >/dev/null 2>&1 || brew install awscli
+        fi
+
+        # Upload ordering/cache-control policy lives in the shared script —
+        # the same one used for local/ad-hoc uploads.
+        # RUN_ID (not RUN_NUMBER): run numbers repeat across workflows and
+        # would let release/content-update overwrite each other's archive.
+        RUN_TAG="${GITHUB_RUN_ID}" "$GITHUB_WORKSPACE/tools/upload-addressables.sh" "$TARGET"

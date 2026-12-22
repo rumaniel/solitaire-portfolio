@@ -1,6 +1,8 @@
+using System.Linq;
 using NUnit.Framework;
 using Service.LocalizationService;
 using UnityEngine;
+using UnityEngine.Localization;
 
 namespace Tests.EditMode
 {
@@ -8,6 +10,26 @@ namespace Tests.EditMode
     [TestFixture]
     public class LocalizationServiceTests
     {
+        [Test]
+        public void PlayerLocales_LeaveOutThePseudoLocale()
+        {
+            var locales = new[] { "en", "ko", LocalizationService.PseudoLocaleCode }.Select(Locale.CreateLocale).ToList();
+            try
+            {
+                var offered = LocalizationService.PlayerLocales(locales).Select(l => l.Identifier.Code).ToList();
+
+                CollectionAssert.AreEqual(new[] { "en", "ko" }, offered);
+            }
+            finally
+            {
+                locales.ForEach(Object.DestroyImmediate);
+            }
+        }
+
+        [Test]
+        public void PlayerLocales_AreEmpty_WhenNothingIsLoaded()
+            => Assert.IsEmpty(LocalizationService.PlayerLocales(null));
+
         [Test]
         public void MapSystemLanguage_MapsKorean()
             => Assert.AreEqual("ko", LocalizationService.MapSystemLanguage(SystemLanguage.Korean));

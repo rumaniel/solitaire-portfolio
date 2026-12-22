@@ -11,5 +11,6 @@ namespace Model.Stats
         public bool UndoUsed { get; set; }
         public bool HintUsed { get; set; }
         public int HintCount { get; set; }
+        public RunTraceDto Trace { get; set; }
     }
 }

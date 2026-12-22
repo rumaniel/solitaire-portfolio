@@ -37,6 +37,22 @@ jobs:
           export PATH="$HOME/.dotnet/tools:/opt/homebrew/bin:/usr/local/share/dotnet:$PATH"
           nugetforunity restore .
 
+      # The checkout leaves no Library, and the first launch requests one more script compilation
+      # near the end of the import. A test run in that launch holds its domain reload until the
+      # tests end, so EditorApplication.isCompiling stays true throughout and UniTask stops resuming
+      # continuations in the Editor: any test that awaits work on the thread pool hangs to its timeout.
+      - name: Import and compile project
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p test-results
+          "$UNITY" \
+            -batchmode \
+            -nographics \
+            -quit \
+            -projectPath "$GITHUB_WORKSPACE" \
+            -logFile "$GITHUB_WORKSPACE/test-results/import.log"
+
       - name: Run EditMode tests
         shell: bash
         run: |

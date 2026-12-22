@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The filter claims exactly one link type, /deeplink/solitaire/play/, not all of
+     /deeplink/solitaire/: a build that cannot read a later link type then leaves it to the
+     browser's landing page instead of opening the app on a link it ignores.
+     The host is www.mangru.dev, not mangru.dev: the apex redirects to www, and App Link
+     verification fails on any redirect. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.mangru.solitaire.deeplink"
+    android:versionCode="1"
+    android:versionName="1.0" >
+
+    <application>
+        <activity android:name="com.unity3d.player.UnityPlayerActivity"
+            android:exported="true">
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https"
+                    android:host="www.mangru.dev"
+                    android:pathPrefix="/deeplink/solitaire/play/" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

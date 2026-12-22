@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Component.Consent;
 using Cysharp.Threading.Tasks;
 using Gateway.Analytics;
@@ -39,7 +38,6 @@ namespace Scene.Login
 
         public void Initialize()
         {
-            UserService.User.AsObservable().Subscribe(OnUserUpdate).AddTo(Component);
             Component.OnStartClicked.AsObservable().Subscribe(OnClickLogin).AddTo(Component);
 
             // Login 화면에 언어 드롭다운 — consent 다이얼로그가 떠있는 동안에도 언어 변경 가능.
@@ -116,19 +114,11 @@ namespace Scene.Login
             }
         }
 
-        private void OnUserUpdate(User user)
-        {
-            Component.UserId.Value = user.UserId;
-        }
-
         private void PopulateLanguageDropdown()
         {
             var dd = Component.LanguageDropdown;
             if (dd == null || LocalizationService == null) return;
-            // Pseudo는 Editor 전용 디버그 로케일 — 실제 사용자에게 노출하지 않는다.
-            dropdownLocales = LocalizationService.AvailableLocales?
-                .Where(l => l != null && l.Identifier.Code != "pseudo")
-                .ToList();
+            dropdownLocales = LocalizationService.AvailableLocales;
             if (dropdownLocales == null || dropdownLocales.Count == 0) return;
 
             var options = new List<TMP_Dropdown.OptionData>(dropdownLocales.Count);

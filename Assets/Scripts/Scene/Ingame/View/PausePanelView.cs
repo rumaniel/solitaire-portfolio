@@ -38,6 +38,8 @@ namespace Scene.Ingame.View
         /// <summary>Invoked by BackButtonLayer to resume the game.</summary>
         public void TriggerResume() => onToGameSubject.OnNext(Unit.Default);
 
+        public bool IsOpen => (panel != null) && panel.activeSelf;
+
         public void Show()
         {
             if (panel != null) panel.SetActive(true);

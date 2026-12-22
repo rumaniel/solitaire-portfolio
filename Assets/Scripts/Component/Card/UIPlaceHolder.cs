@@ -9,7 +9,7 @@ namespace Component.Card
     /// <summary>
     /// UI representation of a placeholder with interactive capabilities.
     /// </summary>
-    public class UIPlaceHolder : MonoBehaviour, IDropHandler, IPointerClickHandler
+    public class UIPlaceHolder : MonoBehaviour, IPointerClickHandler
     {
         [SerializeField]
         private RectTransform anchor;
@@ -44,8 +44,6 @@ namespace Component.Card
         private GameObject highlightVisual;
 
         // UnityEvent backing fields (serializable, inspector-visible)
-        [SerializeField]
-        public UnityEvent<UIPlaceHolder> OnDropEvent;
         public UnityEvent<UIPlaceHolder> OnClickEvent;
 
 
@@ -72,11 +70,6 @@ namespace Component.Card
 
 
         #region Event Handlers
-        public void OnDrop(PointerEventData eventData)
-        {
-            OnDropEvent?.Invoke(this);
-        }
-
         public void OnPointerClick(PointerEventData eventData)
         {
             OnClickEvent?.Invoke(this);

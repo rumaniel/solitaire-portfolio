@@ -1,8 +1,14 @@
+using System;
+using System.Collections.Generic;
 using System.Threading;
+using Component.Card;
+using Component.Celebration;
 using Component.CodeInput;
-using Component.Game;
 using Component.Settings;
 using Cysharp.Threading.Tasks;
+using Data.Audio;
+using Data.Card;
+using Model.Game;
 using Model.Stats;
 using R3;
 using Scene.Ingame.View;
@@ -19,16 +25,20 @@ namespace Scene.Ingame
         [SerializeField] private IngameHudView hudView;
         [SerializeField] private WinPanelView winPanelView;
         [SerializeField] private DailyWinPanelView dailyWinPanelView;
+        [SerializeField] private DailyReminderPromptView dailyReminderPromptView;
         [SerializeField] private StatsPanelView statsPanelView;
         [SerializeField] private CodeInputView codeInputView;
         [SerializeField] private StuckPanelView stuckPanelView;
         [SerializeField] private PausePanelView pausePanelView;
         [SerializeField] private SettingPanelView settingPanelView;
         [SerializeField] private ToastView toastView;
-        [SerializeField] private WinEffectView winEffectView;
+        [SerializeField, Required] private WinCelebrationStage winStage;
 
         [Header("Input")]
         [SerializeField] private GameObject inputBlocker;
+
+        [Header("Toolbar")]
+        [SerializeField, Required] private CanvasGroup undoButtonGroup;
 
         [Header("Deal Loading")]
         [SerializeField] private GameObject dealLoadingOverlay;
@@ -36,23 +46,19 @@ namespace Scene.Ingame
 
         [Header("Localized Strings")]
         [SerializeField] private LocalizedString toastCopied;
-        [SerializeField] private LocalizedString toastCodeCopied;
         [SerializeField] private LocalizedString toastAchievementUnlocked;
         [SerializeField] private LocalizedString errorCodeInvalid;
-        [SerializeField] private LocalizedString challengeWonTemplate;
-        [SerializeField] private LocalizedString challengeLoseTemplate;
-        [SerializeField] private LocalizedString dailyShareTemplate;
+        [SerializeField] private LocalizedString toastUpdateApp;
 
         public LocalizedString ToastCopied => toastCopied;
-        public LocalizedString ToastCodeCopied => toastCodeCopied;
         public LocalizedString ToastAchievementUnlocked => toastAchievementUnlocked;
         public LocalizedString ErrorCodeInvalid => errorCodeInvalid;
-        public LocalizedString ChallengeWonTemplate => challengeWonTemplate;
-        public LocalizedString ChallengeLoseTemplate => challengeLoseTemplate;
-        public LocalizedString DailyShareTemplate => dailyShareTemplate;
+        public LocalizedString ToastUpdateApp => toastUpdateApp;
 
         [Header("Events")]
         [SerializeField] public UnityEvent OnWin;
+
+        private const float UnavailableUndoAlpha = 0.35f;
 
         private readonly Subject<Unit> onRefreshEventsSubject = new Subject<Unit>();
         private readonly Subject<Unit> onUndoSubject = new Subject<Unit>();
@@ -61,6 +67,7 @@ namespace Scene.Ingame
         private readonly Subject<bool> onApplicationPauseSubject = new Subject<bool>();
         private readonly Subject<Unit> onStatsSubject = new Subject<Unit>();
         private readonly Subject<Unit> onHintSubject = new Subject<Unit>();
+        private readonly Subject<string> onPanelSoundSubject = new Subject<string>();
 
         public Observable<Unit> OnRefreshEventsObservable() => onRefreshEventsSubject;
         public Observable<Unit> OnUndoObservable() => onUndoSubject;
@@ -69,6 +76,9 @@ namespace Scene.Ingame
         public Observable<bool> OnApplicationPauseObservable() => onApplicationPauseSubject;
         public Observable<Unit> OnStatsObservable() => onStatsSubject;
         public Observable<Unit> OnHintObservable() => onHintSubject;
+
+        /// <summary>Keys of the sounds a win show and the panel after it make, as they are due.</summary>
+        public Observable<string> OnWinSoundObservable() => Observable.Merge(winStage.OnSound, onPanelSoundSubject);
 
         [Button("Refresh Events")]
         public void RefreshEvents()
@@ -113,12 +123,61 @@ namespace Scene.Ingame
             OnWin?.Invoke();
         }
 
-        public UniTask PlayWinEffectAsync(CancellationToken ct = default)
-            => winEffectView != null ? winEffectView.PlayAsync(ct) : UniTask.CompletedTask;
+        /// <summary>Skins the cards of the win shows.</summary>
+        public void ApplySpriteSet(CardSpriteSet spriteSet) => winStage.ApplySpriteSet(spriteSet);
+
+        /// <summary>
+        /// Plays a win show and opens the result panel over its last picture. A cancel takes the show down at once and
+        /// opens nothing.
+        /// </summary>
+        /// <param name="foundationPiles">The finished foundations, bottom cards first; empty for a board game.</param>
+        /// <param name="openPanel">Yields the call that opens the panel once its content is ready, or null when there is nothing to open.</param>
+        public async UniTask CelebrateWinAsync(WinShowKind show, IReadOnlyList<IReadOnlyList<UICard>> foundationPiles,
+            UniTask<Action> openPanel, CancellationToken ct)
+        {
+            try
+            {
+                // Back opens Pause even while auto-complete plays the last moves; the show waits under it.
+                await UniTask.WaitWhile(() => pausePanelView.IsOpen, cancellationToken: ct);
+                await PlayShowAsync(show, foundationPiles, ct);
+
+                var open = await openPanel.AttachExternalCancellation(ct);
+                if (open == null) return;
+
+                open();
+                onPanelSoundSubject.OnNext(AudioCatalog.Win.PanelOpen);
+                await winStage.LiftAsync(ct);
+            }
+            catch (OperationCanceledException) { }
+            finally
+            {
+                winStage.Clear();
+            }
+        }
+
+        /// <summary>A show that fails is logged and over, so it cannot cost the player the result panel.</summary>
+        private async UniTask PlayShowAsync(WinShowKind show, IReadOnlyList<IReadOnlyList<UICard>> foundationPiles, CancellationToken ct)
+        {
+            try
+            {
+                await winStage.PlayAsync(show, foundationPiles, ct);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                Debug.LogException(e);
+            }
+        }
 
         public void SetInputBlocker(bool active)
         {
             if (inputBlocker != null) inputBlocker.SetActive(active);
+        }
+
+        /// <summary>Dims the Undo button and stops it reacting to taps while there is nothing to undo.</summary>
+        public void SetUndoAvailable(bool available)
+        {
+            undoButtonGroup.interactable = available;
+            undoButtonGroup.alpha = available ? 1f : UnavailableUndoAlpha;
         }
 
         public void ShowDealLoading()
@@ -146,8 +205,13 @@ namespace Scene.Ingame
 
         // --- Win Panel ---
 
-        public void ShowWinPanel(int score, int moves, float elapsedSeconds, string gameCode)
-            => winPanelView.Show(score, moves, elapsedSeconds, gameCode);
+        /// <param name="shareText">Empty for a game that cannot be challenged; the code and share buttons are then hidden.</param>
+        public void ShowWinPanel(int score, int moves, float elapsedSeconds, string gameCode, string shareText)
+        {
+            winPanelView.Show(score, moves, elapsedSeconds, gameCode, shareText);
+            winPanelView.PlayEntrance(winStage.HeldEmblem);
+            winStage.HandOverEmblem();
+        }
 
         public void HideWinPanel()
         {
@@ -155,16 +219,14 @@ namespace Scene.Ingame
             winPanelView.Hide();
         }
 
-        public Observable<Unit> OnShareObservable()
-            => winPanelView != null ? winPanelView.OnShareObservable : Observable.Empty<Unit>();
+        /// <summary>Last rendered challenge share text. Used when handling copy/twitter.</summary>
+        public string WinShareText => winPanelView != null ? winPanelView.ShareText : string.Empty;
 
-        /// <summary>
-        /// Emitted with the current game code when the user taps the code
-        /// label in the Win panel. Presenter wires this to
-        /// <see cref="CopyToClipboard"/> + <see cref="ShowToast"/>.
-        /// </summary>
-        public Observable<string> OnCopyCodeObservable()
-            => winPanelView != null ? winPanelView.OnCopyCodeObservable : Observable.Empty<string>();
+        public Observable<Unit> OnWinCopyObservable()
+            => winPanelView != null ? winPanelView.OnCopyObservable : Observable.Empty<Unit>();
+
+        public Observable<Unit> OnWinTwitterObservable()
+            => winPanelView != null ? winPanelView.OnTwitterObservable : Observable.Empty<Unit>();
 
         // --- Pause Panel ---
 
@@ -209,10 +271,11 @@ namespace Scene.Ingame
 
         // --- Daily Win Panel ---
 
-        public void ShowDailyWinPanel(int score, int moves, float elapsedSeconds, int streak, string shareText, string dateLabel)
+        public void ShowDailyWinPanel(int puzzleNumber, int moves, float elapsedSeconds, RunTrace trace, int streak, string shareText)
         {
             SetInputBlocker(true);
-            dailyWinPanelView?.Show(score, moves, elapsedSeconds, streak, shareText, dateLabel);
+            dailyWinPanelView.Show(puzzleNumber, moves, elapsedSeconds, trace, streak, shareText);
+            dailyWinPanelView.PlayEntrance();
         }
 
         public void HideDailyWinPanel()
@@ -232,6 +295,24 @@ namespace Scene.Ingame
 
         public Observable<Unit> OnDailyWinLobbyObservable()
             => dailyWinPanelView != null ? dailyWinPanelView.OnLobbyObservable : Observable.Empty<Unit>();
+
+        public Observable<Unit> OnDailyReminderObservable()
+            => dailyWinPanelView != null ? dailyWinPanelView.OnReminderObservable : Observable.Empty<Unit>();
+
+        public void SetDailyReminderOffered(bool offered) => dailyWinPanelView?.SetReminderOffered(offered);
+
+        // --- Daily Reminder Prompt ---
+
+        public void ShowDailyReminderPrompt(string previewTitle, string previewBody)
+            => dailyReminderPromptView?.Show(previewTitle, previewBody);
+
+        public void HideDailyReminderPrompt() => dailyReminderPromptView?.Hide();
+
+        public Observable<Unit> OnDailyReminderAcceptObservable()
+            => dailyReminderPromptView != null ? dailyReminderPromptView.OnAcceptObservable : Observable.Empty<Unit>();
+
+        public Observable<Unit> OnDailyReminderLaterObservable()
+            => dailyReminderPromptView != null ? dailyReminderPromptView.OnLaterObservable : Observable.Empty<Unit>();
 
         // --- Toast ---
 
@@ -265,10 +346,6 @@ namespace Scene.Ingame
         public Observable<Unit> OnStuckUndoObservable()
             => stuckPanelView != null ? stuckPanelView.OnUndoObservable : Observable.Empty<Unit>();
 
-        // --- Clipboard ---
-
-        public void CopyToClipboard(string text) => GUIUtility.systemCopyBuffer = text;
-
         // --- Stats Panel ---
 
         public void ShowStatsPanel(LifetimeStats stats) => statsPanelView.Show(stats);
@@ -288,6 +365,7 @@ namespace Scene.Ingame
             onApplicationPauseSubject?.Dispose();
             onStatsSubject?.Dispose();
             onHintSubject?.Dispose();
+            onPanelSoundSubject?.Dispose();
         }
     }
 }

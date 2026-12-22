@@ -5,13 +5,19 @@ using Data.App;
 using Gateway.Achievement;
 using Gateway.Analytics;
 using Gateway.Auth;
+using Gateway.Clipboard;
+using Gateway.DeepLink;
+using Gateway.Notification;
 using Gateway.Snapshot;
 using Gateway.Stats;
 using Model.Achievement;
 using Model.App;
 using Service.AchievementService;
 using Service.AudioService;
+using Service.ClipboardService;
 using Service.ConsentService;
+using Service.DailyService;
+using Service.DeepLinkService;
 using Service.GameService;
 using Service.HapticService;
 using Service.LayoutService;
@@ -19,10 +25,14 @@ using Service.LocalizationService;
 using Service.StatsService;
 using Service.SkinService;
 using Data.Skin;
+using Data.Table;
 using Gateway.Skin;
+using Gateway.Table;
+using Service.TableThemeService;
 using VContainer;
 using VContainer.Unity;
 using Service.UserService;
+using Service.WinShowService;
 using Service.RouteService;
 using UnityEngine;
 
@@ -44,6 +54,9 @@ namespace App
 
         [Header("Skin")]
         [SerializeField] private SkinCatalogAsset skinCatalog;
+
+        [Header("Table")]
+        [SerializeField] private TableThemeCatalogAsset tableThemeCatalog;
 
         protected override void Configure(IContainerBuilder builder)
         {
@@ -99,6 +112,33 @@ namespace App
             builder.Register<LocalDailyStatsRepository>(Lifetime.Singleton).As<IDailyStatsRepository>();
             builder.Register<DailyStatsService>(Lifetime.Singleton).As<IDailyStatsService>();
 
+            // Daily reminder: local notifications on Android, no-op everywhere else. Resolved at build so it
+            // hears the first stats load and can refresh what is scheduled.
+#if UNITY_ANDROID && !UNITY_EDITOR
+            builder.Register<AndroidNotificationGateway>(Lifetime.Singleton).As<INotificationGateway>();
+#else
+            builder.Register<NoopNotificationGateway>(Lifetime.Singleton).As<INotificationGateway>();
+#endif
+            builder.Register<DailyReminderService>(Lifetime.Singleton).As<IDailyReminderService>();
+            builder.RegisterBuildCallback(container => container.Resolve<IDailyReminderService>());
+
+            // Challenge links: the service holds a link until the Lobby takes it. Lobby injects it, which is
+            // early enough to read the launch URL, so it is not resolved eagerly.
+#if UNITY_ANDROID && !UNITY_EDITOR
+            builder.Register<UnityDeepLinkGateway>(Lifetime.Singleton).As<IDeepLinkGateway>();
+#else
+            builder.Register<NoopDeepLinkGateway>(Lifetime.Singleton).As<IDeepLinkGateway>();
+#endif
+            builder.Register<DeepLinkService>(Lifetime.Singleton).As<IDeepLinkService>();
+
+            // Clipboard: the web build copies through a jslib (Unity's own buffer never reaches the OS there).
+#if UNITY_WEBGL && !UNITY_EDITOR
+            builder.Register<WebGLClipboardGateway>(Lifetime.Singleton).As<IClipboardGateway>();
+#else
+            builder.Register<SystemClipboardGateway>(Lifetime.Singleton).As<IClipboardGateway>();
+#endif
+            builder.Register<ClipboardService>(Lifetime.Singleton).As<IClipboardService>();
+
             // Snapshot
             builder.Register<LocalGameSnapshotRepository>(Lifetime.Singleton).As<IGameSnapshotRepository>();
             builder.Register<LocalBoardSnapshotRepository>(Lifetime.Singleton).As<IBoardSnapshotRepository>();
@@ -134,6 +174,17 @@ namespace App
             builder.Register<PlayerPrefsSkinPreferenceStore>(Lifetime.Singleton).As<ISkinPreferenceStore>();
             builder.Register<SkinService>(Lifetime.Singleton).As<ISkinService>();
 
+            // Table theme — App-scoped so Lobby and Ingame share one selection/state.
+            if (tableThemeCatalog == null)
+            {
+                throw new System.InvalidOperationException(
+                    "[AppLifetimeScope] tableThemeCatalog reference is missing — wire TableThemeCatalog.asset in the App scene/prefab.");
+            }
+            builder.RegisterInstance(tableThemeCatalog).AsSelf().As<ITableThemeCatalog>();
+            builder.Register<AddressableTableThemeAssetGateway>(Lifetime.Singleton).As<ITableThemeAssetGateway>();
+            builder.Register<PlayerPrefsTableThemePreferenceStore>(Lifetime.Singleton).As<ITableThemePreferenceStore>();
+            builder.Register<TableThemeService>(Lifetime.Singleton).As<ITableThemeService>();
+
             // Consent service — singleton at App scope so the gate (LoginPresenter) and any
             // future revoke flow share the same persistence. ConsentDialogView lives in the
             // Login scene scope instead, removing the App→Component asmdef dependency.
@@ -146,7 +197,9 @@ namespace App
             // Firebase Analytics + Crashlytics auto-collection toggles. Manifest defaults
             // both SDKs to off (see Plugins/Android/FirebaseAnalyticsConsent.androidlib);
             // LoginPresenter flips them on once the user accepts the consent dialog.
-#if UNITY_WEBGL
+            // Editor gets the no-ops too: Firebase's desktop Analytics is a non-collecting stub,
+            // and its native library isn't shipped in the repo, so the real call only throws there.
+#if UNITY_WEBGL || UNITY_EDITOR
             builder.Register<NoopAnalyticsCollectionGateway>(Lifetime.Singleton).As<IAnalyticsCollectionGateway>();
             builder.Register<NoopCrashlyticsCollectionGateway>(Lifetime.Singleton).As<ICrashlyticsCollectionGateway>();
 #else
@@ -154,13 +207,10 @@ namespace App
             builder.Register<FirebaseCrashlyticsCollectionGateway>(Lifetime.Singleton).As<ICrashlyticsCollectionGateway>();
 #endif
 
-            builder.RegisterEntryPoint<AppPresenter>().As<AppPresenter>();
-        }
+            // Win shows — App-scoped so the order carries on across visits to the Lobby.
+            builder.Register<IWinShowService>(_ => new WinShowService(new System.Random()), Lifetime.Singleton);
 
-        protected override void Awake()
-        {
-            base.Awake();
-            EnqueueParent(this);
+            builder.RegisterEntryPoint<AppPresenter>().As<AppPresenter>();
         }
     }
 }

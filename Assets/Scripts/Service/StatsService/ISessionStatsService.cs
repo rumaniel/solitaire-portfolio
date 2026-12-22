@@ -18,6 +18,11 @@ namespace Service.StatsService
         /// move so a single Undo reverts both the move score and the collection bonus atomically.</summary>
         void AddScoreToLastMove(int delta);
         void RecordHintUsed();
+        /// <summary>Starts the run trace on the table just dealt. A restored game keeps the trace its save held.</summary>
+        void BeginTrace(Model.Game.TableState dealt);
+        /// <summary>Notes which face-down cards <paramref name="table"/> shows turned up. Call it when the table
+        /// changes, before the move that changed it is recorded.</summary>
+        void ObserveTable(Model.Game.TableState table);
         void Tick(float deltaTime);
         void Pause();
         void Resume();

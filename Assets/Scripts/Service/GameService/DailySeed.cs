@@ -31,5 +31,10 @@ namespace Service.GameService
         /// <summary>Invariant "yyyy-MM-dd" key for persisting per-day state.</summary>
         public static string DateKey(DateTime utcDate)
             => utcDate.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        /// <summary>Reads a <see cref="DateKey"/> back into its UTC day.</summary>
+        public static bool TryParseDateKey(string dateKey, out DateTime utcDate)
+            => DateTime.TryParseExact(dateKey, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out utcDate);
     }
 }

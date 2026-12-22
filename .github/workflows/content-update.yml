@@ -1,0 +1,182 @@
+name: Content Update
+
+# Mode B (docs §1.2): ship changed skin bundles + a new catalog for an
+# already-deployed release — zero store redeploys. Runs only by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Deployed release tag to update (e.g. v0.0.14)'
+        required: true
+      content_ref:
+        description: 'Ref with the content changes, branched from that tag (e.g. content/v0.0.14). Default: the tag itself'
+        required: false
+        default: ''
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+# gh release download (content_state asset) needs contents: read only.
+permissions:
+  contents: read
+
+# Own group (not release.yml's): sharing a group would let a newer dispatch
+# silently cancel a *pending* release. The single mac-mini runner already
+# serializes actual execution across workflows.
+concurrency:
+  group: content-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Content Update ${{ matrix.target }}
+    runs-on: [self-hosted, macOS]
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [Android, WebGL]
+    env:
+      UNITY: /Applications/Unity/Hub/Editor/6000.3.15f1/Unity.app/Contents/MacOS/Unity
+    steps:
+      - name: Checkout content ref
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.content_ref != '' && inputs.content_ref || inputs.tag }}
+          # full history + tags so the bundleVersion guard can diff against the tag
+          fetch-depth: 0
+          fetch-tags: true
+
+      # docs §3.3 — the update must be built against the release's asset
+      # baseline. Same bundleVersion is the cheap invariant that catches
+      # "wrong branch" operator errors before a long Unity run.
+      - name: Guard — content ref matches the release baseline
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "::error::Tag not found: ${TAG}"
+            exit 1
+          fi
+          tag_ver=$(git show "refs/tags/${TAG}:ProjectSettings/ProjectSettings.asset" \
+            | grep -E "^  bundleVersion:" | awk '{print $2}')
+          ref_ver=$(grep -E "^  bundleVersion:" ProjectSettings/ProjectSettings.asset | awk '{print $2}')
+          if [ "$tag_ver" != "$ref_ver" ]; then
+            echo "::error::bundleVersion mismatch: tag ${TAG}=$tag_ver, content ref=$ref_ver — branch the content ref from the tag."
+            exit 1
+          fi
+          echo "bundleVersion $ref_ver matches tag ${TAG}"
+
+          # Content-only invariant: the version compare alone false-passes when
+          # main carries the same bundleVersion as the live tag (true between
+          # releases). Code/settings drift against the deployed player ships
+          # bundles referencing types the player does not have — reject it.
+          drift=$(git diff --name-only "refs/tags/${TAG}"..HEAD -- \
+            'Assets/Scripts' 'Packages' 'ProjectSettings' | head -20)
+          if [ -n "$drift" ]; then
+            echo "::error::Content ref changes code/settings vs ${TAG} — content updates may only change assets. Offending paths:"
+            echo "$drift"
+            exit 1
+          fi
+
+      - name: Restore NuGet packages
+        shell: bash
+        run: |
+          export PATH="$HOME/.dotnet/tools:/opt/homebrew/bin:/usr/local/share/dotnet:$PATH"
+          nugetforunity restore .
+
+      # Same rationale as build.yml: keep only the current target's native runtimes.
+      - name: Strip non-target runtime binaries
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            Android) keep_prefix="android" ;;
+            WebGL)   keep_prefix="browser" ;;
+            *)       keep_prefix="__none__" ;;
+          esac
+          if [ ! -d Assets/Packages ]; then
+            echo "No Assets/Packages — nothing to strip"
+            exit 0
+          fi
+          stripped=0
+          while IFS= read -r dir; do
+            rid=$(basename "$dir")
+            case "$rid" in
+              ${keep_prefix}*) ;;
+              *) rm -rf "$dir" "$dir.meta" 2>/dev/null && stripped=$((stripped + 1)) ;;
+            esac
+          done < <(find Assets/Packages -mindepth 3 -maxdepth 3 -type d -path "*/runtimes/*")
+          echo "Stripped $stripped non-$TARGET runtime(s)."
+
+      - name: Download content state from release ${{ inputs.tag }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p content-state
+          gh release download "$TAG" \
+            --pattern "addressables_content_state-${TARGET}.bin" \
+            --output "content-state/addressables_content_state.bin"
+
+      - name: Build content update (${{ matrix.target }})
+        shell: bash
+        env:
+          ADDRESSABLES_PROFILE: Prod
+          CONTENT_STATE_PATH: ${{ github.workspace }}/content-state/addressables_content_state.bin
+        run: |
+          set -euo pipefail
+          mkdir -p build-logs
+          "$UNITY" \
+            -batchmode \
+            -nographics \
+            -projectPath "$GITHUB_WORKSPACE" \
+            -buildTarget ${{ matrix.target }} \
+            -executeMethod Editor.Tools.CIBuilder.UpdatePreviousBuild \
+            -logFile "$GITHUB_WORKSPACE/build-logs/content-update-${{ matrix.target }}.log"
+
+      - name: Upload Addressables to R2 (${{ matrix.target }})
+        uses: ./.github/actions/addressables-upload
+        with:
+          target: ${{ matrix.target }}
+          account-id: ${{ secrets.R2_ACCOUNT_ID }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+
+      # docs §4.4 — the catalog hash is what clients poll; verify it is live
+      # and revalidated (no-cache) with CORS in place before declaring success.
+      - name: Verify CDN headers
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          # Verify the artifact that was actually built and uploaded — not a
+          # URL re-derived from ProjectSettings, which could false-pass against
+          # a pre-existing live catalog if the two ever diverged.
+          hash_file=$(basename "$(ls ServerData/${TARGET}/catalog_"*.hash)")
+          url="https://cdn.mangru.dev/solitaire/${TARGET}/${hash_file}"
+          headers=$(curl -sSI -H "Origin: https://html-classic.itch.zone" "$url")
+          echo "$headers"
+          echo "$headers" | head -1 | grep -q " 200" \
+            || { echo "::error::$url did not return 200"; exit 1; }
+          echo "$headers" | grep -qi "^cache-control: .*no-cache" \
+            || { echo "::error::$url missing Cache-Control: no-cache"; exit 1; }
+          echo "$headers" | grep -qi "^access-control-allow-origin:" \
+            || { echo "::error::$url missing CORS header"; exit 1; }
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: content-update-log-${{ matrix.target }}
+          path: build-logs/content-update-${{ matrix.target }}.log
+          retention-days: 7
+          if-no-files-found: warn

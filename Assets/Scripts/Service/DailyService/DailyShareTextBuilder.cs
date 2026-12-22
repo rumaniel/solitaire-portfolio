@@ -1,47 +1,42 @@
 using System;
-using System.Globalization;
+using Cysharp.Threading.Tasks;
 using Model.Stats;
-using Service.GameService;
+using Service.LocalizationService;
 using Shared;
 
 namespace Service.DailyService
 {
-    /// <summary>Token substitution for daily share text: {date} {time} {score} {moves} {streak} {url}.</summary>
+    /// <summary>The text a player shares for a Daily Challenge they won: the deal's number, the run in four lines, the
+    /// reveal map and its colour tally. The Daily panel and the Lobby's results panel both show and copy this.</summary>
     public static class DailyShareTextBuilder
     {
-        public static string Build(
-            string template,
-            string playUrl,
-            DateTime utcDate,
-            SessionStats session,
-            int streak)
+        public const string Table = "Share";
+        public const string TemplateKey = "share.daily.template";
+        public const string DetailKey = "share.daily.detail";
+
+        public static async UniTask<string> BuildAsync(ILocalizationService localization, DailyRecord record, int streak,
+            string playUrl)
         {
-            if (string.IsNullOrEmpty(template)) return string.Empty;
-            session ??= new SessionStats();
-            return template
-                .Replace("{date}", DailySeed.DateKey(utcDate))
-                .Replace("{time}", TimeFormatHelper.Format(session.ElapsedSeconds))
-                .Replace("{score}", session.Score.ToString(CultureInfo.InvariantCulture))
-                .Replace("{moves}", session.MoveCount.ToString(CultureInfo.InvariantCulture))
-                .Replace("{streak}", streak.ToString(CultureInfo.InvariantCulture))
-                .Replace("{url}", playUrl ?? string.Empty);
+            if (localization == null) throw new ArgumentNullException(nameof(localization));
+            if (record == null) throw new ArgumentNullException(nameof(record));
+
+            // A day recorded before traces existed has no undo count, deck count or map to show: it gets none of
+            // those lines, never a zero.
+            string detail = string.Empty;
+            if (record.Trace != null)
+            {
+                var trace = record.Trace.ToTrace();
+                detail = await localization.GetStringAsync(Table, DetailKey,
+                    trace.UndoCount, DeckPasses(trace),
+                    RevealMapText.Render(trace, record.MoveCount) + "\n" + RevealMapText.Tally(trace, record.MoveCount));
+            }
+
+            return await localization.GetStringAsync(Table, TemplateKey,
+                DailyPuzzle.Number(record.DateKey), TimeFormatHelper.Format(record.ElapsedSeconds), record.MoveCount,
+                detail, streak, playUrl ?? string.Empty);
         }
 
-        public static string Build(
-            string template,
-            string playUrl,
-            DateTime utcDate,
-            DailyRecord record,
-            int streak)
-        {
-            if (string.IsNullOrEmpty(template) || record == null) return string.Empty;
-            return template
-                .Replace("{date}", DailySeed.DateKey(utcDate))
-                .Replace("{time}", TimeFormatHelper.Format(record.ElapsedSeconds))
-                .Replace("{score}", record.Score.ToString(CultureInfo.InvariantCulture))
-                .Replace("{moves}", record.MoveCount.ToString(CultureInfo.InvariantCulture))
-                .Replace("{streak}", streak.ToString(CultureInfo.InvariantCulture))
-                .Replace("{url}", playUrl ?? string.Empty);
-        }
+        /// <summary>How many times the player went through the stock: the first pass, and one more per recycle.</summary>
+        public static int DeckPasses(RunTrace trace) => trace.StockRecycleCount + 1;
     }
 }

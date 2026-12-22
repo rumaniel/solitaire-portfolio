@@ -1,0 +1,28 @@
+{
+    "name": "Trailer.Editor",
+    "rootNamespace": "Editor.Trailer",
+    "references": [
+        "GUID:847b179520b009e4c8d15c296b1cbf35",
+        "GUID:832a8ef6e615e9a41a5076e1c9a43782",
+        "GUID:d87af21afaaf27f45b873a9ab462bcbb",
+        "GUID:668f97445995c0344b77994edc2b018c",
+        "GUID:26845efb0a4c32b41805c378a317b1c3",
+        "GUID:c2884e981ff3f174e8d34a4031fd112d",
+        "GUID:b051c00a6d3d7bd41ba079a6781c89c0",
+        "GUID:6f242ec6eac3a59409885a2fd6f8ecd1",
+        "GUID:77221876cc6b8244180b96e320b1bcd4",
+        "GUID:f51ebe6a0ceec4240a699833d6309b23",
+        "GUID:b0214a6008ed146ff8f122a6a9c2f6cc"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

@@ -14,7 +14,7 @@ namespace Data.App
         [Tooltip("Daily 공유 텍스트의 {url} 토큰에 삽입. 비워두면 빈 문자열로 치환.")]
         [SerializeField] private string dailyPlayUrl = "";
 
-        [Tooltip("Challenge 공유 텍스트의 {url} 토큰에 삽입. 비워두면 빈 문자열로 치환.")]
+        [Tooltip("챌린지 링크의 기준 주소. \"/\"로 끝나는 페이지 경로이고, 게임 코드가 \"?c=\"로 붙는다.")]
         [SerializeField] private string challengePlayUrl = "";
 
         [Header("Daily Stats")]

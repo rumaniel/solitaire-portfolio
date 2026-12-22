@@ -44,15 +44,18 @@ namespace Gateway.Snapshot
 
             if (Application.platform == RuntimePlatform.WebGLPlayer)
             {
+                // WebGL writes and loads synchronously on its one thread, so no read can land inside this write.
                 EnsureDirectory(path);
                 File.WriteAllBytes(path, bytes);
             }
             else
             {
+                // The Lobby can scan saves while a scene teardown is still writing one; writing in place would
+                // let it read a truncated file and treat the game as unsaved.
                 await UniTask.RunOnThreadPool(() =>
                 {
                     EnsureDirectory(path);
-                    File.WriteAllBytes(path, bytes);
+                    AtomicFile.WriteAllBytes(path, bytes);
                 });
             }
         }

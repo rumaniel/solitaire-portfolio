@@ -30,7 +30,7 @@
 2. Inspector 상단 **Addressable** 체크박스 ON.
 3. 어드레스를 **`skin/<id>`** 형식으로 (예: `skin/neon`). 카탈로그 항목의 `id`와 같은 문자열을 쓰세요.
 4. Label에 **`skin`** 추가 (이후 라벨 쿼리 확장 시 유용).
-5. 같은 화면 우측의 그룹 드롭다운에서 **`Skins`** 그룹 선택.
+5. 같은 화면 우측의 그룹 드롭다운에서 **`Skins-Local`**(앱 동봉) 또는 **`Skins-Remote`**(CDN) 그룹 선택 — 차이는 §3.
 
 > `skin/<id>`는 강제는 아닙니다 — `SkinService`는 카탈로그의 `AssetReference`를 그대로 사용하므로 어드레스 문자열을 직접 참조하지 않습니다. 다만 사람·디버깅용 명명 컨벤션으로 권장.
 
@@ -41,7 +41,7 @@
 3. 새 항목 필드:
    - **Id**: `neon` 등 — Addressable 어드레스의 `skin/` 뒤 부분과 같게.
    - **Display Name Key**: Localization 키 (예: `skin.neon`). 키만 적고 실제 번역은 Localization 테이블에 별도로 추가.
-   - **Thumbnail**: 작은 미리보기 Sprite. **권장: 그 스킨 CardSpriteSet의 `Back Sprite`**(현재 classic도 그렇게 자동 설정됨, 커밋 `423071d`).
+   - **Thumbnail**: 작은 미리보기 Sprite. **`Assets/Sprites/Cards/Thumbnails/`에 전용 스프라이트를 만들어 쓰고, 절대 Addressable로 마킹하지 않는다.** 그 스킨 `CardSpriteSet`의 `Back Sprite`를 재활용하면 안 된다 — 스킨을 원격 그룹으로 옮길 때 thumbnail이 같이 딸려가 깨진다(§3 "Thumbnail 함정"). classic·plain은 이미 전용 스프라이트로 분리돼 있다.
    - **Sprite Set Ref**: Step 1에서 만든 `CardSpriteSet` 에셋을 드래그. (Inspector가 Addressable로 마킹된 에셋만 받습니다.)
 4. 중복 id가 있으면 `SkinCatalogLookup`이 콘솔에 경고하고 첫 항목만 살아남으니, id는 반드시 고유하게.
 
@@ -58,7 +58,7 @@
 ```
 Assets/ScriptableObjects/Skins/Cards/<new-cardset>.asset (+ .meta)
 Assets/AddressableAssetsData/AddressableAssetSettings.asset  (수정)
-Assets/AddressableAssetsData/AssetGroups/Skins.asset           (수정)
+Assets/AddressableAssetsData/AssetGroups/Skins-Local.asset     (수정 — 원격 스킨이면 Skins-Remote.asset)
 Assets/ScriptableObjects/Skins/SkinCatalog.asset               (수정)
 (그 스킨이 새 Sprite 텍스처를 쓰면 그 텍스처들 + .meta)
 ```
@@ -67,6 +67,10 @@ Assets/ScriptableObjects/Skins/SkinCatalog.asset               (수정)
 
 ## 2. 로컬 → 원격 전환 (향후)
 
+> 📌 **원격 전환의 정본 문서는 Addressables 원격 콘텐츠 배포 운영 문서(이 공개 미러에는 미포함)이다.**
+> CDN 선택(Cloudflare R2), 배포 파이프라인, `content_state.bin` 보관 정책, `bundleVersion` 고정 규칙 같은 운영 결정은 전부 그쪽에 있다.
+> 이 절은 "Addressables 설정 관점에서 무엇이 바뀌는가"만 다룬다.
+
 ### 코드 변경
 
 **없음.** `AddressableSkinAssetGateway`는 `reference.LoadAssetAsync<CardSpriteSet>()`을 호출하고 Addressables가 카탈로그 매핑에 따라 로컬 번들이든 원격 URL이든 알아서 fetch합니다.
@@ -74,7 +78,8 @@ Assets/ScriptableObjects/Skins/SkinCatalog.asset               (수정)
 ### 에디터/배포 변경
 
 1. **그룹 빌드/로드 경로를 원격으로**
-   - `Assets/AddressableAssetsData/AssetGroups/Skins.asset` 선택.
+   - ⚠️ **Skins 그룹을 통째로 옮기지 말 것.** 기본 스킨(classic)까지 원격이 되면 네트워크 없는 첫 실행에서 어떤 스킨도 로드되지 않아 카드가 빈 상태로 그려진다. 반드시 §3의 `Skins-Local` / `Skins-Remote` 분리를 먼저 적용한다 (정본 문서 §3.1). 아래 절차는 "원격으로 보낼 그룹"에만 적용한다.
+   - 대상 그룹의 `.asset` 선택 (분리 후에는 `Skins-Remote.asset`).
    - `BundledAssetGroupSchema`의 **Build Path** = `RemoteBuildPath`, **Load Path** = `RemoteLoadPath`.
    - (선택) `Use Asset Bundle Crc`, `Use Asset Bundle Cache` 기본값 유지 권장.
 
@@ -91,7 +96,7 @@ Assets/ScriptableObjects/Skins/SkinCatalog.asset               (수정)
 
 4. **콘텐츠 빌드 → 업로드**
    - `Addressables Groups > Build > New Build > Default Build Script` → 결과물이 `ServerData/<platform>/`에 생성.
-   - 생성된 `catalog_*.json`, `catalog_*.hash`, `*.bundle` 파일을 CDN에 그대로 업로드.
+   - 생성된 `catalog_*.bin`, `catalog_*.hash`, `*.bundle` 파일을 CDN에 그대로 업로드. (이 프로젝트는 `m_EnableJsonCatalog: 0` — 바이너리 카탈로그라 `.json`이 아니라 `.bin`이다.)
    - 디렉터리 구조와 파일 이름은 Addressables가 만든 그대로 유지. (해시·CRC가 묶여 있어 이름 바꾸면 못 찾음.)
 
 5. **앱 빌드**
@@ -107,7 +112,7 @@ Assets/ScriptableObjects/Skins/SkinCatalog.asset               (수정)
 ### 어디까지 “원격”인가
 
 - **스킨 그룹만 원격**: 다른 Addressables 그룹(예: Localization)은 로컬 유지. 그룹별 schema가 독립적이라 안전.
-- **로컬 폴백 없음**: 메모리 피드백("failover 금지")에 따라 일부러 안 둡니다. CDN 장애 = 명시적 에러(=원인 노출). 임의의 안전망을 두지 않습니다.
+- **로컬 폴백 없음 (단 한 곳 예외)**: 메모리 피드백("failover 금지")에 따라 일부러 안 둡니다. 유저가 고른 스킨의 CDN 장애 = 명시적 에러(=원인 노출). **예외는 앱 시작 시 *저장된* 스킨 하나뿐**: 로드 실패 시 classic 적용 + 저장값 유지(`SkinService.InitializeAsync`). 안 그러면 모든 카드가 플레이스홀더 앞면으로 그려져 게임이 불가능해진다. 근거·범위는 운영 문서 §1.1.
 
 ---
 
@@ -138,7 +143,9 @@ Skins-Remote  (Remote Build/Load Path)  ← 시즌·프리미엄·확장 스킨
 
 ### ⚠️ Thumbnail 함정 (가장 잘 빠지는 곳)
 
-`SkinCatalogEntry.thumbnail`은 `AssetReference`가 아니라 **직접 `Sprite` 참조**입니다. Addressables는 빌드 시 원격 그룹의 에셋을 Player에서 제거하므로, thumbnail이 원격 그룹 sprite를 가리키면 빌드 후 missing이 되어 타일이 비어 보입니다. 특히 classic은 현재 `CardSpriteSet.BackSprite`를 thumbnail로 재활용 중인데, 그 CardSpriteSet을 원격으로 옮기면 thumbnail도 같이 깨집니다.
+`SkinCatalogEntry.thumbnail`은 `AssetReference`가 아니라 **직접 `Sprite` 참조**입니다. Addressables는 빌드 시 원격 그룹의 에셋을 Player에서 제거하므로, thumbnail이 원격 그룹 sprite를 가리키면 빌드 후 missing이 되거나 Player·번들 양쪽에 중복 포함됩니다.
+
+> **현행 두 스킨은 이미 안전합니다.** classic·plain 모두 thumbnail이 `Assets/Sprites/Cards/Thumbnails/{Classic,Plain}.png`를 가리키고, 그 둘은 어떤 Addressable 그룹에도 속하지 않습니다. (예전의 "classic이 `CardSpriteSet.BackSprite`를 재활용 중"이라는 서술은 더 이상 사실이 아닙니다.) 아래는 **신규 스킨을 추가할 때** 지켜야 할 규칙입니다.
 
 처리법 (택1):
 
@@ -156,14 +163,14 @@ Skins-Remote  (Remote Build/Load Path)  ← 시즌·프리미엄·확장 스킨
 
 - **에디터 Play (기본 = Use Asset Database)**: 그룹 상관없이 모두 보임. **분리 효과는 빌드 후에만 드러납니다** — 에디터로만 확인하면 안 됨.
 - **Packed Play Mode**: Addressables Profile/Play Mode를 "Use Existing Build"로 바꾼 뒤 Addressables Build → Play → 진짜 원격 흐름 재현.
-- **실기기 빌드 + 비행기 모드**: Local 스킨 동작, Remote 스킨 선택 시 명시적 로드 실패 (no-failover 정책 그대로).
+- **실기기 빌드 + 비행기 모드**: Local 스킨 동작, Remote 스킨 선택 시 명시적 로드 실패 (no-failover 정책 그대로). Remote 스킨이 *저장된* 상태로 캐시 삭제 후 오프라인 재실행 → classic으로 표시, 온라인 재실행 시 원래 스킨 복원.
 
 ### 운영 체크리스트 — 스킨 1개를 원격 전용으로 옮길 때
 
 1. `CardSpriteSet`을 `Skins-Remote` 그룹으로 이동.
 2. (필요 시) 작은 thumbnail sprite를 별도 만들어 카탈로그 entry에 연결(위 "Thumbnail 함정" A안).
 3. Addressables Build (Default Build Script).
-4. `ServerData/<platform>/`의 `catalog_*.json` / `.hash` / `.bundle`을 CDN에 업로드.
+4. `ServerData/<platform>/`의 `catalog_*.bin` / `.hash` / `.bundle`을 CDN에 업로드.
 5. 다음 Player 빌드부터 그 스킨은 Player에 동봉되지 않음.
 
 ---
@@ -171,7 +178,7 @@ Skins-Remote  (Remote Build/Load Path)  ← 시즌·프리미엄·확장 스킨
 ## 4. 자주 빠지는 함정
 
 - **`SkinCatalogEntry.id`와 `Addressable Address`가 달라도 동작**: 카탈로그의 `AssetReference`가 GUID로 직접 묶이므로 어드레스는 자유. 하지만 디버깅 통일성을 위해 `skin/<id>` 컨벤션 유지 권장.
-- **`thumbnail`을 비우면 타일이 시각적으로 비어 보임**: 카탈로그에 항목 추가 시 잊지 말 것. 권장 기본값은 그 스킨의 `BackSprite`.
+- **`thumbnail`을 비우면 타일이 시각적으로 비어 보임**: 카탈로그에 항목 추가 시 잊지 말 것. `Assets/Sprites/Cards/Thumbnails/`에 전용 스프라이트를 두고(비-Addressable) 연결한다.
 - **카탈로그가 미바인딩**: `AppLifetimeScope`의 `Skin > Skin Catalog` 필드가 비어 있으면 시작에서 `InvalidOperationException` (fail-fast). 게임이 켜지면 이 단계는 통과한 것.
 - **새 스킨이 카탈로그에 추가됐는데 안 보임**: 카탈로그 `OnValidate`/lookup이 빌드되는 타이밍 이슈일 때가 있음 — 카탈로그 에셋을 한 번 비활성→활성하거나 에디터 재포커스로 강제 리빌드.
 - **원격 전환 후 첫 실행이 느림**: 정상. Addressables가 카탈로그·번들을 처음 fetch한 뒤엔 캐시.

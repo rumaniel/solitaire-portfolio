@@ -1,3 +1,4 @@
+using System;
 using System.Text.RegularExpressions;
 using Data.Skin;
 using Model.Skin;
@@ -59,6 +60,63 @@ namespace Tests.EditMode
         }
 
         [Test]
+        public void Initialize_UsesClassicAndKeepsPreference_WhenSavedSkinFailsToLoad()
+        {
+            var prefs = new InMemorySkinPreferenceStore(Dark);
+            gateway.Failing.Add(darkRef);
+            var svc = NewService(prefs);
+            LogAssert.Expect(LogType.Warning, new Regex("failed to load"));
+
+            svc.InitializeAsync().GetAwaiter().GetResult();
+
+            Assert.AreEqual(Classic, svc.CurrentSkinId.CurrentValue);
+            Assert.IsNotNull(svc.CurrentSpriteSet.CurrentValue);
+            Assert.AreEqual(0, prefs.SaveCalls);
+            Assert.IsTrue(prefs.TryLoad(out var saved));
+            Assert.AreEqual(Dark, saved);
+        }
+
+        [Test]
+        public void Initialize_Throws_WhenDefaultSkinFailsToLoad()
+        {
+            gateway.Failing.Add(classicRef);
+            var svc = NewService(new InMemorySkinPreferenceStore());
+
+            var ex = Assert.Throws<InvalidOperationException>(() => svc.InitializeAsync().GetAwaiter().GetResult());
+            StringAssert.Contains("Simulated load failure", ex.Message);
+            Assert.IsNull(svc.CurrentSpriteSet.CurrentValue);
+        }
+
+        [Test]
+        public void Initialize_Throws_WhenSavedAndDefaultSkinsBothFailToLoad()
+        {
+            gateway.Failing.Add(darkRef);
+            gateway.Failing.Add(classicRef);
+            var svc = NewService(new InMemorySkinPreferenceStore(Dark));
+            LogAssert.Expect(LogType.Warning, new Regex("failed to load"));
+
+            var ex = Assert.Throws<InvalidOperationException>(() => svc.InitializeAsync().GetAwaiter().GetResult());
+            StringAssert.Contains("classic-guid", ex.Message);
+        }
+
+        [Test]
+        public void SelectSkin_KeepsCurrentSkinAndPreference_WhenLoadFails()
+        {
+            var prefs = new InMemorySkinPreferenceStore();
+            var svc = NewService(prefs);
+            svc.InitializeAsync().GetAwaiter().GetResult();
+            var classicSet = svc.CurrentSpriteSet.CurrentValue;
+            gateway.Failing.Add(darkRef);
+
+            var ex = Assert.Throws<InvalidOperationException>(() => svc.SelectSkinAsync(Dark).GetAwaiter().GetResult());
+            StringAssert.Contains("Simulated load failure", ex.Message);
+
+            Assert.AreEqual(Classic, svc.CurrentSkinId.CurrentValue);
+            Assert.AreSame(classicSet, svc.CurrentSpriteSet.CurrentValue);
+            Assert.AreEqual(0, prefs.SaveCalls);
+        }
+
+        [Test]
         public void SelectSkin_UpdatesCurrentSkinAndSpriteSet()
         {
             var svc = NewService(new InMemorySkinPreferenceStore());
@@ -94,6 +152,25 @@ namespace Tests.EditMode
             Assert.AreEqual(1, prefs.SaveCalls);
             Assert.IsTrue(prefs.TryLoad(out var saved));
             Assert.AreEqual(Dark, saved);
+        }
+
+        [Test]
+        public void SelectSkin_PersistsDefault_AfterStartupFallback()
+        {
+            var prefs = new InMemorySkinPreferenceStore(Dark);
+            gateway.Failing.Add(darkRef);
+            var svc = NewService(prefs);
+            LogAssert.Expect(LogType.Warning, new Regex("failed to load"));
+            svc.InitializeAsync().GetAwaiter().GetResult();
+            int loadsAfterInit = gateway.LoadCalls;
+
+            svc.SelectSkinAsync(Classic).GetAwaiter().GetResult();
+
+            Assert.AreEqual(Classic, svc.CurrentSkinId.CurrentValue);
+            Assert.AreEqual(1, prefs.SaveCalls);
+            Assert.IsTrue(prefs.TryLoad(out var saved));
+            Assert.AreEqual(Classic, saved);
+            Assert.AreEqual(loadsAfterInit, gateway.LoadCalls);
         }
 
         [Test]

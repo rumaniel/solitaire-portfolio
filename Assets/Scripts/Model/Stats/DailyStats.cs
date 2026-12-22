@@ -27,5 +27,8 @@ namespace Model.Stats
         public int Score;
         public int MoveCount;
         public float ElapsedSeconds;
+
+        /// <summary>Null for a day recorded before traces existed.</summary>
+        public RunTraceDto Trace;
     }
 }

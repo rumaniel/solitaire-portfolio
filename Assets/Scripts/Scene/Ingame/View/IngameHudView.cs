@@ -30,7 +30,7 @@ namespace Scene.Ingame.View
             int sec = (int)seconds;
             if (sec == lastDisplayedSecond) return;
             lastDisplayedSecond = sec;
-            timeText.text = TimeFormatHelper.Format(seconds);
+            timeText.text = TimeFormatHelper.FormatFixedWidth(seconds);
         }
 
         public void SetMoves(int moves)

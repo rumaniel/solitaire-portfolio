@@ -1,16 +1,21 @@
 using System;
 using System.Collections.Generic;
 using Component.Skin;
+using Component.Table;
 using Core;
 using Cysharp.Threading.Tasks;
 using Data.Audio;
 using Model.App;
+using Model.Skin;
 using R3;
 using Service.AudioService;
+using Service.ClipboardService;
+using Service.DailyService;
 using Service.HapticService;
 using Service.LayoutService;
 using Service.LocalizationService;
 using Service.SkinService;
+using Service.TableThemeService;
 using Service.UserService;
 using TMPro;
 using UnityEngine;
@@ -28,6 +33,7 @@ namespace Component.Settings
         [SerializeField] private Toggle sfxToggle;
         [SerializeField] private Toggle hapticToggle;
         [SerializeField] private Toggle leftHandedToggle;
+        [SerializeField] private Toggle reminderToggle;
         [SerializeField] private Button privacyButton;
         [SerializeField] private Button rateButton;
         [SerializeField] private Button licensesButton;
@@ -37,7 +43,10 @@ namespace Component.Settings
         [SerializeField] private TMP_Text userIdText;
         [SerializeField] private LicensesPanelView licensesPanelView;
         [SerializeField] private TMP_Dropdown languageDropdown;
-        [SerializeField] private SkinSelectView skinSelectView;
+        [SerializeField] private Button skinButton;
+        [SerializeField] private Image currentSkinThumbnail;
+        [SerializeField] private SkinPanelView skinPanelView;
+        [SerializeField] private TableThemeSelectView tableThemeSelectView;
 
         [Inject] private IAudioService AudioService { get; set; }
         [Inject] private IHapticService HapticService { get; set; }
@@ -46,6 +55,9 @@ namespace Component.Settings
         [Inject] private IAppConfig AppConfig { get; set; }
         [Inject] private ILocalizationService LocalizationService { get; set; }
         [Inject] private ISkinService SkinService { get; set; }
+        [Inject] private ITableThemeService TableThemeService { get; set; }
+        [Inject] private IDailyReminderService DailyReminderService { get; set; }
+        [Inject] private IClipboardService ClipboardService { get; set; }
 
         private IReadOnlyList<Locale> dropdownLocales;
 
@@ -55,10 +67,13 @@ namespace Component.Settings
         {
             base.Awake();
 
-            musicToggle?.OnValueChangedAsObservable().Subscribe(OnMusicToggled).AddTo(this);
-            sfxToggle?.OnValueChangedAsObservable().Subscribe(OnSfxToggled).AddTo(this);
-            hapticToggle?.OnValueChangedAsObservable().Subscribe(OnHapticToggled).AddTo(this);
-            leftHandedToggle?.OnValueChangedAsObservable().Subscribe(OnLeftHandedToggled).AddTo(this);
+            // Not OnValueChangedAsObservable(): it replays the toggle's serialized state on subscribe,
+            // which would overwrite the saved preference every time a scene creates this panel.
+            musicToggle?.onValueChanged.AsObservable<bool>().Subscribe(OnMusicToggled).AddTo(this);
+            sfxToggle?.onValueChanged.AsObservable<bool>().Subscribe(OnSfxToggled).AddTo(this);
+            hapticToggle?.onValueChanged.AsObservable<bool>().Subscribe(OnHapticToggled).AddTo(this);
+            leftHandedToggle?.onValueChanged.AsObservable<bool>().Subscribe(OnLeftHandedToggled).AddTo(this);
+            reminderToggle?.onValueChanged.AsObservable<bool>().Subscribe(OnReminderToggled).AddTo(this);
             privacyButton?.OnClickAsObservable().Subscribe(_ => OnPrivacyClicked()).AddTo(this);
             rateButton?.OnClickAsObservable().Subscribe(_ => OnRateClicked()).AddTo(this);
             licensesButton?.OnClickAsObservable().Subscribe(_ => OnLicensesClicked()).AddTo(this);
@@ -80,21 +95,30 @@ namespace Component.Settings
                     .AddTo(disposable);
             }
 
-            // Skin selection — route taps to the service, mirror current selection in the grid.
-            if (skinSelectView != null)
+            // Skins are picked in their own sub-panel; this row only opens it and mirrors the current skin.
+            skinButton?.OnClickAsObservable().Subscribe(_ => skinPanelView?.Show()).AddTo(this);
+            if (SkinService != null && currentSkinThumbnail != null)
             {
-                skinSelectView.OnSkinSelectedObservable()
+                SkinService.CurrentSkinId
+                    .Subscribe(RefreshCurrentSkinThumbnail)
+                    .AddTo(disposable);
+            }
+
+            // Table theme selection — same flow as skins.
+            if (tableThemeSelectView != null)
+            {
+                tableThemeSelectView.OnThemeSelectedObservable()
                     .Subscribe(id =>
                     {
                         AudioService?.Play(AudioCatalog.UI.Click);
-                        SkinService?.SelectSkinAsync(id).Forget();
+                        TableThemeService?.SelectThemeAsync(id).Forget();
                     })
                     .AddTo(disposable);
             }
-            if (SkinService != null && skinSelectView != null)
+            if (TableThemeService != null && tableThemeSelectView != null)
             {
-                SkinService.CurrentSkinId
-                    .Subscribe(id => skinSelectView.SetSelected(id))
+                TableThemeService.CurrentThemeId
+                    .Subscribe(id => tableThemeSelectView.SetSelected(id))
                     .AddTo(disposable);
             }
 
@@ -127,16 +151,23 @@ namespace Component.Settings
                 hapticToggle.SetIsOnWithoutNotify(HapticService.IsEnabled);
             if (leftHandedToggle != null && LayoutService != null)
                 leftHandedToggle.SetIsOnWithoutNotify(LayoutService.IsLeftHanded);
+            if (reminderToggle != null)
+            {
+                bool supported = (DailyReminderService != null) && DailyReminderService.IsSupported;
+                reminderToggle.gameObject.SetActive(supported);
+                if (supported) reminderToggle.SetIsOnWithoutNotify(DailyReminderService.IsEnabled);
+            }
 
             PopulateLanguageDropdown();
 
-            if (skinSelectView != null && SkinService != null)
+            if (tableThemeSelectView != null && TableThemeService != null)
             {
-                skinSelectView.Build(SkinService.AvailableSkins);
-                skinSelectView.SetSelected(SkinService.CurrentSkinId.CurrentValue);
+                tableThemeSelectView.Build(TableThemeService.AvailableThemes);
+                tableThemeSelectView.SetSelected(TableThemeService.CurrentThemeId.CurrentValue);
             }
 
             licensesPanelView?.Hide();
+            skinPanelView?.Hide();
             panel.SetActive(true);
         }
 
@@ -189,6 +220,7 @@ namespace Component.Settings
         public void Hide()
         {
             licensesPanelView?.Hide();
+            skinPanelView?.Hide();
             if (panel != null) panel.SetActive(false);
         }
 
@@ -204,6 +236,20 @@ namespace Component.Settings
         }
 
         private void OnLeftHandedToggled(bool isOn) => LayoutService?.SetLeftHanded(isOn);
+
+        private void OnReminderToggled(bool isOn)
+        {
+            if (DailyReminderService == null) return;
+            if (isOn) EnableReminderAsync().Forget();
+            else DailyReminderService.Disable();
+        }
+
+        private async UniTaskVoid EnableReminderAsync()
+        {
+            // The system may refuse (or the player may, in its dialog): the switch then goes back to off.
+            bool enabled = await DailyReminderService.EnableAsync();
+            if (!enabled && (reminderToggle != null)) reminderToggle.SetIsOnWithoutNotify(false);
+        }
 
         private void OnPrivacyClicked()
         {
@@ -221,11 +267,21 @@ namespace Component.Settings
 
         private void OnLicensesClicked() => licensesPanelView?.Show();
 
+        private void RefreshCurrentSkinThumbnail(SkinId id)
+        {
+            foreach (var info in SkinService.AvailableSkins)
+            {
+                if (!info.Id.Equals(id)) continue;
+                currentSkinThumbnail.sprite = info.Thumbnail;
+                return;
+            }
+        }
+
         private void OnCopyUserIdClicked()
         {
             var id = UserService?.User?.Value?.UserId;
             if (!string.IsNullOrEmpty(id))
-                GUIUtility.systemCopyBuffer = id;
+                ClipboardService.Copy(id);
         }
 
         private void RefreshUserId(Model.User.User user)

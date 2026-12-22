@@ -38,6 +38,27 @@ namespace Data.Audio
         }
 
         /// <summary>
+        /// The win shows and the result panel opening after them. Kept below the win jingle, which starts with the show.
+        /// </summary>
+        public static class Win
+        {
+            /// <summary>Card tower: a row is complete.</summary>
+            public const string RowPlaced = "win.row_placed";
+
+            /// <summary>Card carousel: a ring is complete.</summary>
+            public const string RingClosed = "win.ring_closed";
+
+            /// <summary>Card fireworks: a card bursts.</summary>
+            public const string CardBurst = "win.card_burst";
+
+            /// <summary>Card fireworks: the last cards burst together.</summary>
+            public const string Finale = "win.finale";
+
+            /// <summary>The result panel opens.</summary>
+            public const string PanelOpen = "win.panel_open";
+        }
+
+        /// <summary>
         /// Card interaction sounds — drag, drop, flip, place.
         /// Should feel tactile and responsive.
         /// </summary>

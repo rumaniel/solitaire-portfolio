@@ -19,19 +19,21 @@ using Scene.Shared;
 using Service.AchievementService;
 using Service.AudioService;
 using Service.CardService;
+using Service.ClipboardService;
 using Service.DailyService;
+using Service.DeepLinkService;
 using Service.GameService;
 using Service.HapticService;
 using Service.LocalizationService;
 using Scene.Ingame.View;
-using Shared;
 using Service.RouteService;
 using Service.HintService;
 using Service.StatsService;
 using Service.SnapshotService;
 using Service.SkinService;
+using Service.ShareService;
+using Service.WinShowService;
 using UnityEngine;
-using UnityEngine.Networking;
 using VContainer;
 using VContainer.Unity;
 
@@ -42,6 +44,8 @@ namespace Scene.Ingame
         [Inject] private IngameComponent Component { get; set; }
         [Inject] private IngameShellView Shell { get; set; }
         [Inject] private IRouteService RouteService { get; set; }
+        [Inject] private IDeepLinkService DeepLinks { get; set; }
+        [Inject] private IClipboardService ClipboardService { get; set; }
         [Inject] private IDealRuleFactory DealRuleFactory { get; set; }
         [Inject] private ICardService CardService { get; set; }
         [Inject] private IGameService GameService { get; set; }
@@ -53,6 +57,7 @@ namespace Scene.Ingame
         [Inject] private IHintService HintService { get; set; }
         [Inject] private IGameSnapshotService SnapshotService { get; set; }
         [Inject] private IDailyStatsService DailyStats { get; set; }
+        [Inject] private IDailyReminderService DailyReminder { get; set; }
         [Inject] private IAchievementService AchievementService { get; set; }
         [Inject] private ILocalizationService LocalizationService { get; set; }
         [Inject] private IAppConfig AppConfig { get; set; }
@@ -60,6 +65,7 @@ namespace Scene.Ingame
         [Inject] private ISkinService SkinService { get; set; }
         [Inject] private ISolvableSeedPrefetchService SeedPrefetch { get; set; }
         [Inject] private BoardViewSet BoardViews { get; set; }
+        [Inject] private IWinShowService WinShows { get; set; }
 
         private ShellFlowController flow;
         private CompositeDisposable shellSubscriptions = new();
@@ -74,10 +80,7 @@ namespace Scene.Ingame
         private bool autoCompleteInProgress;
         private bool skipNextAnimation;
         private bool isActive;
-        // Runs auto-collected during UpdateTableState (which fires before the triggering RecordMove).
-        // Applied via AddScoreToLastMove after the move site calls RecordMove so they share one
-        // undoable delta instead of inflating MoveCount.
-        private int pendingCollectedRuns;
+        private MoveRunner moveRunner;
 
         /// <summary>Pinned UTC date for daily result attribution across midnight.</summary>
         private DateTime? dailyStartUtc;
@@ -92,6 +95,8 @@ namespace Scene.Ingame
                 SessionStats,
                 LifetimeStats,
                 RouteService,
+                DeepLinks,
+                ClipboardService,
                 LocalizationService,
                 new ShellFlowCallbacks
                 {
@@ -100,8 +105,7 @@ namespace Scene.Ingame
                     PerformUndo = () =>
                     {
                         AudioService.Play(AudioCatalog.Game.Undo);
-                        GameService.Undo();
-                        SessionStats.RecordMove(new ScoredMoveInfo(MoveType.Undo));
+                        moveRunner.Undo();
                     },
                     StartNewGame = () => StartNewGameAsync().Forget(),
                     StartRestart = () => StartRestartAsync().Forget(),
@@ -113,7 +117,11 @@ namespace Scene.Ingame
             // before the first deal. Subsequent in-game skin changes re-skin live.
             SkinService.CurrentSpriteSet
                 .Where(set => set != null)
-                .Subscribe(set => Component.ApplySpriteSet(set))
+                .Subscribe(set =>
+                {
+                    Component.ApplySpriteSet(set);
+                    Shell.ApplySpriteSet(set);
+                })
                 .AddTo(Component);
 
             RouteService.OnSamePathNavigated
@@ -181,16 +189,15 @@ namespace Scene.Ingame
 
         private void WireOwnedShellEvents()
         {
-            // These subs fire against card-game state (currentGameType, GameService.CurrentSeed, etc.).
-            // Moving them into shellSubscriptions (Claim/Release lifecycle) ensures they are only live
-            // when this presenter owns the shell — the win panel is shared with board games, so a
-            // permanently-wired OnShare would fire with stale card-game state during a board game.
+            // These subs act for the card game (Daily results, achievement toasts). Moving them into
+            // shellSubscriptions (Claim/Release lifecycle) ensures they are only live when this presenter
+            // owns the shell; the shared shell is also driven by the board presenter.
             Shell.OnDailyCopyObservable()
                 .Subscribe(_ =>
                 {
                     var text = Shell.DailyShareText;
                     if (string.IsNullOrEmpty(text)) return;
-                    Shell.CopyToClipboard(text);
+                    if (!ClipboardService.Copy(text)) return;
                     flow.ShowLocalizedToastAsync(Shell.ToastCopied).Forget();
                     AudioService.Play(AudioCatalog.UI.Click);
                 })
@@ -201,9 +208,16 @@ namespace Scene.Ingame
                 {
                     var text = Shell.DailyShareText;
                     if (string.IsNullOrEmpty(text)) return;
-                    var url = $"https://twitter.com/intent/tweet?text={UnityWebRequest.EscapeURL(text)}";
-                    Application.OpenURL(url);
+                    Application.OpenURL(ShareIntents.TwitterUrl(text));
                     AudioService.Play(AudioCatalog.UI.Click);
+                })
+                .AddTo(shellSubscriptions);
+
+            Shell.OnDailyReminderObservable()
+                .Subscribe(_ =>
+                {
+                    AudioService.Play(AudioCatalog.UI.Click);
+                    EnableDailyReminderAsync().Forget();
                 })
                 .AddTo(shellSubscriptions);
 
@@ -211,6 +225,32 @@ namespace Scene.Ingame
                 .Subscribe(_ =>
                 {
                     AudioService.Play(AudioCatalog.UI.Click);
+                    // The first time the results are closed with the reminder off, offer it once instead of leaving.
+                    if (DailyReminder.ShouldOfferPrompt)
+                    {
+                        DailyReminder.MarkPromptShown();
+                        ShowDailyReminderPromptAsync().Forget();
+                        return;
+                    }
+                    RouteService.GoBackAsync().Forget();
+                })
+                .AddTo(shellSubscriptions);
+
+            // Accepting stays on the results so the confirmation toast is seen; "not now" goes on to the lobby.
+            Shell.OnDailyReminderAcceptObservable()
+                .Subscribe(_ =>
+                {
+                    AudioService.Play(AudioCatalog.UI.Click);
+                    Shell.HideDailyReminderPrompt();
+                    EnableDailyReminderAsync().Forget();
+                })
+                .AddTo(shellSubscriptions);
+
+            Shell.OnDailyReminderLaterObservable()
+                .Subscribe(_ =>
+                {
+                    AudioService.Play(AudioCatalog.UI.Click);
+                    Shell.HideDailyReminderPrompt();
                     RouteService.GoBackAsync().Forget();
                 })
                 .AddTo(shellSubscriptions);
@@ -226,15 +266,6 @@ namespace Scene.Ingame
                     ShowAchievementUnlockedToastAsync(def).Forget();
                 })
                 .AddTo(shellSubscriptions);
-
-            // Todo: separate share vs play-with-code into different UI flows to avoid code reuse awkwardness (e.g. showing code input error in share flow)
-            Shell.OnShareObservable()
-                .Subscribe(_ =>
-                {
-                    var code = GameCode.Encode(currentGameType, GameService.CurrentSeed.Value);
-                    BuildAndCopyShareTextAsync(code, SessionStats.Current).Forget();
-                })
-                .AddTo(shellSubscriptions);
         }
 
         private async UniTaskVoid ShowAchievementUnlockedToastAsync(IAchievementDefinition def)
@@ -246,24 +277,6 @@ namespace Scene.Ingame
                 : await LocalizationService.GetStringAsync("Achievements", def.TitleKey);
             var msg = await LocalizationService.GetStringAsync(Shell.ToastAchievementUnlocked, titleText);
             if (!string.IsNullOrEmpty(msg)) Shell.ShowToast(msg);
-        }
-
-        private async UniTaskVoid BuildAndCopyShareTextAsync(string gameCode, SessionStats stats)
-        {
-            var url = AppConfig != null ? AppConfig.ChallengePlayUrl : string.Empty;
-            string shareText;
-            if (!stats.IsWon)
-            {
-                shareText = await LocalizationService.GetStringAsync(
-                    Shell.ChallengeLoseTemplate, gameCode, url);
-            }
-            else
-            {
-                var timeStr = TimeFormatHelper.Format(stats.ElapsedSeconds);
-                shareText = await LocalizationService.GetStringAsync(
-                    Shell.ChallengeWonTemplate, stats.Score, timeStr, stats.MoveCount, gameCode, url);
-            }
-            Shell.CopyToClipboard(shareText);
         }
 
         /// <summary>
@@ -287,61 +300,129 @@ namespace Scene.Ingame
             }
         }
 
-        // Run the cascade first so the foundation cards visibly fly off-screen before the win
-        // panel covers the board. Stats / snapshot / audio / haptic already fired inline at the
-        // call site; only the panel display is gated on the celebration.
-        private async UniTaskVoid PlayWinCelebrationAsync(IngameQuery query, CancellationToken ct)
+        // Stats (Lifetime and Daily), snapshot, audio and haptic already fired at the call site; only the panel waits for
+        // the show. Its content is prepared meanwhile, from the run as it was when the game was won.
+        private async UniTaskVoid PlayWinCelebrationAsync(IngameQuery query, UniTask<DailyRecord> dailyRecord,
+            CancellationToken ct)
+        {
+            var openPanel = query.IsDaily ? PrepareDailyWinPanelAsync(dailyRecord) : PrepareWinPanelAsync();
+            var foundationPiles = Component.GetFoundationPiles();
+            if (await Component.WaitForCardsToLandAsync(ct).SuppressCancellationThrow()) return;
+
+            await Shell.CelebrateWinAsync(WinShows.Next(), foundationPiles, openPanel, ct);
+        }
+
+        /// <summary>Builds the win panel's content.</summary>
+        /// <returns>The call that opens the panel.</returns>
+        private async UniTask<Action> PrepareWinPanelAsync()
+        {
+            // Read the run before awaiting the share text: a new game may reset the session meanwhile.
+            var stats = SessionStats.Current;
+            int score = stats.Score;
+            int moves = stats.MoveCount;
+            float elapsedSeconds = stats.ElapsedSeconds;
+            int? undoCount = stats.Trace?.UndoCount;
+            var gameType = currentGameType;
+            int variant = currentSnapshotKey.VariantId;
+            var gameCode = GameCode.Encode(gameType, variant, GameService.CurrentSeed.Value);
+
+            var shareText = await BuildChallengeShareTextAsync(gameType, variant, elapsedSeconds, moves, undoCount, gameCode);
+            return () =>
+            {
+                Shell.ShowWinPanel(score, moves, elapsedSeconds, gameCode, shareText);
+                Shell.TriggerWin();
+            };
+        }
+
+        /// <summary>The challenge text for the win panel; empty when it cannot be built, so the panel still shows.</summary>
+        private async UniTask<string> BuildChallengeShareTextAsync(GameType gameType, int variant, float elapsedSeconds,
+            int moves, int? undoCount, string gameCode)
         {
             try
             {
-                await UniTask.WhenAll(Component.PlayWinCascadeAsync(ct), Shell.PlayWinEffectAsync(ct));
-            }
-            catch (OperationCanceledException)
-            {
-                return;
+                return await ChallengeShareTextBuilder.BuildAsync(LocalizationService, gameType, variant, elapsedSeconds,
+                    moves, undoCount, gameCode, AppConfig.ChallengePlayUrl);
             }
             catch (Exception e)
             {
                 Debug.LogException(e);
+                return string.Empty;
             }
-
-            if (ct.IsCancellationRequested) return;
-
-            if (query.IsDaily)
-            {
-                HandleDailyWinAsync().Forget();
-                return;
-            }
-
-            var gameCode = GameCode.Encode(currentGameType, GameService.CurrentSeed.Value);
-            Shell.ShowWinPanel(
-                SessionStats.Current.Score,
-                SessionStats.Current.MoveCount,
-                SessionStats.Current.ElapsedSeconds,
-                gameCode);
-            Shell.TriggerWin();
         }
 
-        private async UniTaskVoid HandleDailyWinAsync()
+        /// <summary>Stores today's Daily win at once, so leaving during the celebration cannot lose the result or the streak.</summary>
+        /// <returns>The stored record, or null when it could not be stored.</returns>
+        private async UniTask<DailyRecord> RecordDailyWinAsync(SessionStats session)
+        {
+            var recordDate = dailyStartUtc ?? DateTime.UtcNow;
+            try
+            {
+                await DailyStats.RecordResultAsync(recordDate, won: true, session);
+                return DailyStats.GetTodayRecord(recordDate);
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                return null;
+            }
+        }
+
+        /// <summary>Builds the Daily panel's content from the stored record.</summary>
+        /// <returns>The call that opens the panel, or null when the record could not be stored or read.</returns>
+        private async UniTask<Action> PrepareDailyWinPanelAsync(UniTask<DailyRecord> dailyRecord)
         {
             try
             {
-                var recordDate = dailyStartUtc ?? DateTime.UtcNow;
-                await DailyStats.RecordResultAsync(recordDate, won: true, SessionStats.Current);
+                var record = await dailyRecord;
+                if (record == null) return null;
 
-                var stats = SessionStats.Current;
+                // The panel and the share text both read the stored record, so they cannot disagree.
                 var streak = DailyStats.Stats.CurrentStreak;
                 var url = AppConfig != null ? AppConfig.DailyPlayUrl : string.Empty;
-                // Positional {0..5}: date, time, score, moves, streak, url.
-                var shareText = await LocalizationService.GetStringAsync(
-                    Shell.DailyShareTemplate,
-                    DailySeed.DateKey(recordDate),
-                    TimeFormatHelper.Format(stats.ElapsedSeconds),
-                    stats.Score, stats.MoveCount, streak, url);
+                var shareText = await DailyShareTextBuilder.BuildAsync(LocalizationService, record, streak, url);
 
-                Shell.ShowDailyWinPanel(
-                    stats.Score, stats.MoveCount, stats.ElapsedSeconds, streak, shareText,
-                    DailySeed.DateKey(recordDate));
+                return () =>
+                {
+                    Shell.ShowDailyWinPanel(DailyPuzzle.Number(record.DateKey), record.MoveCount, record.ElapsedSeconds,
+                        record.Trace?.ToTrace(), streak, shareText);
+                    Shell.SetDailyReminderOffered(DailyReminder.IsSupported && !DailyReminder.IsEnabled);
+                };
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                return null;
+            }
+        }
+
+        private async UniTaskVoid ShowDailyReminderPromptAsync()
+        {
+            try
+            {
+                var now = DateTime.UtcNow;
+                var next = DailyReminderPlanner.Plan(now, TimeZoneInfo.Local.GetUtcOffset(now),
+                    DailyStats.Stats.LastCompletedDateKey, DailyStats.Stats.CurrentStreak, count: 1)[0];
+                var text = await DailyReminderService.TextAsync(LocalizationService, next);
+                Shell.ShowDailyReminderPrompt(text.title,
+                    (text.streak == null) ? text.body : (text.body + "\n" + text.streak));
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                RouteService.GoBackAsync().Forget();
+            }
+        }
+
+        private async UniTaskVoid EnableDailyReminderAsync()
+        {
+            try
+            {
+                bool enabled = await DailyReminder.EnableAsync();
+                if (enabled) Shell.SetDailyReminderOffered(false);
+                var message = await LocalizationService.GetStringAsync(
+                    DailyReminderService.Table,
+                    enabled ? DailyReminderService.ToastOnKey : DailyReminderService.ToastDeniedKey);
+                if (!string.IsNullOrEmpty(message)) Shell.ShowToast(message);
             }
             catch (Exception e)
             {
@@ -432,6 +513,9 @@ namespace Scene.Ingame
                 gameStateSubscriptions.Dispose();
                 gameStateSubscriptions = new CompositeDisposable();
                 gameStateSubscriptions.AddTo(Component);
+
+                // The outgoing game is gone from here on; Undo stays off until the new deal renders.
+                Shell.SetUndoAvailable(false);
 
                 var query = new IngameQuery(RouteService.CurrentQuery);
                 currentGameType = query.GameType;
@@ -533,6 +617,7 @@ namespace Scene.Ingame
 
                     GameService.Initialize(dealRule, dealSeed);
                     SessionStats.Initialize(scoreRule);
+                    SessionStats.BeginTrace(GameService.CurrentState);
 
                     if (resolveSolvableSeed)
                         SeedPrefetch.Prefetch(query.GameType, effectiveVariant, dealRule);
@@ -544,14 +629,19 @@ namespace Scene.Ingame
                 hintIndex = 0;
                 autoCompleteInProgress = false;
                 skipNextAnimation = false;
-                pendingCollectedRuns = 0; // never carry a prior game's undrained collection bonus in
 
                 prevState = null;
                 Component.DespawnAllCards();
                 RenderAllPiles(GameService.CurrentState);
+                Shell.SetUndoAvailable(GameService.CanUndo);
 
                 GameService.OnTableStateChanged
                     .Subscribe(UpdateTableState)
+                    .AddTo(gameStateSubscriptions);
+
+                moveRunner = new MoveRunner(GameService, SessionStats, scoreRule);
+                moveRunner.OnMoveSettled
+                    .Subscribe(OnMoveSettled)
                     .AddTo(gameStateSubscriptions);
 
                 SnapshotService.StartAutoSave(currentSnapshotKey, GameService.CurrentSeed.Value,
@@ -575,6 +665,9 @@ namespace Scene.Ingame
 
         private void UpdateTableState(TableState next)
         {
+            Shell.SetUndoAvailable(GameService.CanUndo);
+            SessionStats.ObserveTable(next);
+
             if (prevState == null)
             {
                 Component.DespawnAllCards();
@@ -616,21 +709,13 @@ namespace Scene.Ingame
                 }
             }
 
-            // Auto-collected runs are a side effect of the triggering move.  Detect them here (where
-            // the state diff is available) but do NOT call RecordMove — that would inflate MoveCount.
-            // Instead, store the count and fold their score into the triggering move's undoable delta
-            // via ApplyPendingCollectionScore(), which each move site calls after its own RecordMove.
-            if (GameService.DealRule.AutoCollectCompletedRuns && prevState != null)
+            // MoveRunner scores the runs a move collected; only their sound belongs to the table change.
+            if (GameService.DealRule.AutoCollectCompletedRuns)
             {
                 int prevFoundation = prevState.Foundations.Sum(f => f.Cards.Count);
                 int nextFoundation = next.Foundations.Sum(f => f.Cards.Count);
-                int runs = 0;
                 for (int gained = nextFoundation - prevFoundation; gained >= 13; gained -= 13)
-                {
                     AudioService.Play(AudioCatalog.Card.FoundationPlace);
-                    runs++;
-                }
-                pendingCollectedRuns += runs;
             }
 
             prevState = next;
@@ -638,7 +723,13 @@ namespace Scene.Ingame
             currentHints = null;
             hintIndex = 0;
             Component.SetStockRestoreVisible(next.Stock.Cards.Count == 0);
-            if (GameService.IsWon(next) && !SessionStats.Current.IsFinished)
+        }
+
+        /// <summary>Ends a won game, finishes one that can finish itself, or reports a dead end, once the move that led
+        /// there is in the stats.</summary>
+        private void OnMoveSettled(TableState table)
+        {
+            if (GameService.IsWon(table) && !SessionStats.Current.IsFinished)
             {
                 SessionStats.MarkWon();
                 Shell.SetInputBlocker(true);
@@ -648,18 +739,21 @@ namespace Scene.Ingame
                 AudioService.Play(AudioCatalog.Game.Win);
 
                 var query = new IngameQuery(RouteService.CurrentQuery);
+                var dailyRecord = query.IsDaily
+                    ? RecordDailyWinAsync(SessionStats.Current.Snapshot())
+                    : UniTask.FromResult<DailyRecord>(null);
                 var ct = initCts?.Token ?? Shell.destroyCancellationToken;
-                PlayWinCelebrationAsync(query, ct).Forget();
+                PlayWinCelebrationAsync(query, dailyRecord, ct).Forget();
                 return;
             }
 
             if (!SessionStats.Current.IsFinished && !autoCompleteInProgress)
             {
-                if (HintService.CanAutoComplete(next))
+                if (HintService.CanAutoComplete(table))
                 {
                     RunAutoCompleteAsync().Forget();
                 }
-                else if (!HintService.HasAnyMove(next))
+                else if (!HintService.HasAnyMove(table))
                 {
                     AudioService.Play(AudioCatalog.Game.Stuck);
                     Shell.ShowStuckPanel(GameService.CanUndo);
@@ -672,7 +766,7 @@ namespace Scene.Ingame
             if (prev.Equals(next)) return;
             Component.DespawnPile(next.Id);
 
-            bool animateReveal = IsReveal(prev, next);
+            bool animateReveal = MoveRunner.IsReveal(prev, next);
 
             if (animateReveal)
                 AudioService.Play(AudioCatalog.Card.Flip);
@@ -680,7 +774,7 @@ namespace Scene.Ingame
             RenderPile(next, animateReveal, wasteFanCount);
         }
 
-        private const float WasteFanOffsetX = 30f;
+        private const float WasteFanOffsetX = 45f;
 
         private void RenderPile(PileState pile, bool animateNewlyRevealedTop = false, int wasteFanCount = 0)
         {
@@ -721,6 +815,9 @@ namespace Scene.Ingame
 
                 uiCard.IsDraggable = pile.Id.Type != PileType.Stock;
             }
+
+            bool fanned = pile.Id.Type == PileType.Waste && wasteFanCount > 1;
+            Component.ApplyPileShadows(pile.Id, fanned ? wasteFanCount : 1);
         }
 
         public void RefreshEvents()
@@ -801,19 +898,8 @@ namespace Scene.Ingame
             var isRecycle = stock.Cards.Count == 0;
             if (isRecycle && (!GameService.DealRule.CanRecycleStock || waste.Cards.Count == 0)) return;
 
-            GameService.DrawFromStock();
-
-            if (isRecycle)
-            {
-                SessionStats.RecordMove(new ScoredMoveInfo(MoveType.StockRecycle));
-                AudioService.Play(AudioCatalog.Card.Refresh);
-            }
-            else
-            {
-                SessionStats.RecordMove(new ScoredMoveInfo(MoveType.StockDraw));
-                AudioService.Play(AudioCatalog.Card.Flip);
-            }
-            ApplyPendingCollectionScore();
+            moveRunner.DrawFromStock();
+            AudioService.Play(isRecycle ? AudioCatalog.Card.Refresh : AudioCatalog.Card.Flip);
         }
 
         public void Tick()
@@ -928,18 +1014,20 @@ namespace Scene.Ingame
                     if (moves.Count == 0) break;
 
                     var move = moves[0];
-                    var validation = CardService.TryMove(move.Request, GameService.CurrentState);
-                    if (!validation.IsSuccess) break;
+                    if (move.MoveType == HintMoveType.StockDraw)
+                    {
+                        if (!GameService.CanDealStock) break;
+                        // Same path as a manual tap, so draw/recycle scoring and audio match.
+                        HandleStockDraw();
+                    }
+                    else
+                    {
+                        var validation = CardService.TryMove(move.Request, GameService.CurrentState);
+                        if (!validation.IsSuccess) break;
 
-                    AudioService.Play(AudioCatalog.Card.FoundationPlace, move.Request.TargetPileId.Index);
-                    GameService.ExecuteMove(move.Request);
-                    SessionStats.RecordMove(new ScoredMoveInfo(
-                        MoveType.CardMove,
-                        move.Request.SourcePileId.Type,
-                        move.Request.TargetPileId.Type));
-                    // Drain pending collection onto this move too, so an auto-collecting game
-                    // (none today: collect-games disable auto-complete) can't strand a bonus.
-                    ApplyPendingCollectionScore();
+                        AudioService.Play(AudioCatalog.Card.FoundationPlace, move.Request.TargetPileId.Index);
+                        moveRunner.MoveCards(move.Request);
+                    }
                     await UniTask.Delay(150, cancellationToken: ct);
                 }
             }
@@ -968,39 +1056,57 @@ namespace Scene.Ingame
         {
             Debug.Log($"Card drag canceled: {dragCanceled.Card} from pile {dragCanceled.SourcePileId} at index {dragCanceled.SourceIndex}");
             AudioService.Play(AudioCatalog.Card.DragCancel);
-            Component.RevertCardDrop(dragCanceled.CardView);
+        }
+
+        /// <summary>Takes the most-covered pile the rules accept, so a card that also brushes an
+        /// illegal neighbour still lands where it can.</summary>
+        /// <returns>False when no candidate is legal; <paramref name="rejection"/> then holds the most-covered pile's reason.</returns>
+        private bool TryFindAcceptedDrop(CardDroppedOnPile droppedOnPile, out MoveCardRequest request, out string rejection)
+        {
+            request = default;
+            rejection = null;
+            foreach (var target in droppedOnPile.TargetCandidates)
+            {
+                var candidate = new MoveCardRequest(
+                    droppedOnPile.Card,
+                    droppedOnPile.SourcePileId,
+                    droppedOnPile.SourceIndex,
+                    target,
+                    droppedOnPile.Count);
+                var validation = CardService.TryMove(candidate, GameService.CurrentState);
+                if (validation.IsSuccess)
+                {
+                    request = candidate;
+                    return true;
+                }
+                rejection ??= validation.Message;
+            }
+            return false;
         }
 
         private void OnCardDroppedOnPile(CardDroppedOnPile droppedOnPile)
         {
             if (SessionStats.Current.IsFinished || autoCompleteInProgress)
             {
-                Component.RevertCardDrop(droppedOnPile.CardView);
+                Component.RevertCardDrop();
                 return;
             }
-            Debug.Log($"Card dropped on pile: {droppedOnPile.Card} from pile {droppedOnPile.SourcePileId} at index {droppedOnPile.SourceIndex} to pile {droppedOnPile.TargetPileId}");
-            var request = new MoveCardRequest(
-                droppedOnPile.Card,
-                droppedOnPile.SourcePileId,
-                droppedOnPile.SourceIndex,
-                droppedOnPile.TargetPileId,
-                droppedOnPile.Count);
+            Debug.Log($"Card dropped: {droppedOnPile.Card} from pile {droppedOnPile.SourcePileId} at index {droppedOnPile.SourceIndex} over {string.Join(", ", droppedOnPile.TargetCandidates)}");
 
-            // [Gateway] 서버 전환 시 아래 두 호출이 await gateway.ExecuteMoveAsync(request) 하나로 통합됨.
+            // [Gateway] 서버 전환 시 아래 검증 + 실행이 await gateway.ExecuteMoveAsync(request) 하나로 통합됨.
             // 서버가 검증 + 실행 + 새 TableState 반환을 모두 처리.
-            var validation = CardService.TryMove(request, GameService.CurrentState);
-            if (!validation.IsSuccess)
+            if (!TryFindAcceptedDrop(droppedOnPile, out var request, out var rejection))
             {
-                Debug.Log($"Card move rejected: {validation.Message}");
+                Debug.Log($"Card move rejected: {rejection}");
                 AudioService.Play(AudioCatalog.Card.MoveRejected);
                 HapticService.Trigger(HapticTier.Selection);
-                Component.RevertCardDrop(droppedOnPile.CardView);
+                Component.RevertCardDrop();
                 return;
             }
 
-            if (droppedOnPile.TargetPileId.Type == PileType.Foundation)
+            if (request.TargetPileId.Type == PileType.Foundation)
             {
-                AudioService.Play(AudioCatalog.Card.FoundationPlace, droppedOnPile.TargetPileId.Index);
+                AudioService.Play(AudioCatalog.Card.FoundationPlace, request.TargetPileId.Index);
                 HapticService.Trigger(HapticTier.Medium);
             }
             else
@@ -1009,50 +1115,8 @@ namespace Scene.Ingame
             }
 
             skipNextAnimation = true; // Drag already moved the card visually
-            var stateBefore = GameService.CurrentState;
-            GameService.ExecuteMove(request);
-
-            var causedReveal = DetectTableauReveal(stateBefore, GameService.CurrentState, request.SourcePileId);
-            SessionStats.RecordMove(new ScoredMoveInfo(
-                MoveType.CardMove,
-                request.SourcePileId.Type,
-                request.TargetPileId.Type,
-                causedReveal));
-            ApplyPendingCollectionScore();
+            moveRunner.MoveCards(request);
             // Success: OnTableStateChanged → RenderTableState (이미 구독됨)
-        }
-
-        /// <summary>Folds score for any auto-collected runs (detected in UpdateTableState) into the
-        /// most recently recorded move. Must be called immediately after each RecordMove at a move site.
-        /// One run = one TableauToFoundation score unit; no extra MoveCount increment.</summary>
-        private void ApplyPendingCollectionScore()
-        {
-            if (pendingCollectedRuns <= 0) return;
-            int runs = pendingCollectedRuns;
-            pendingCollectedRuns = 0;
-
-            // Reuse the same per-run value as CalculateCardMoveScore(Tableau, Foundation) so the
-            // score for a collected run is identical to manually placing a card on a foundation.
-            var rule = ScoreRuleFactory.Create(currentGameType);
-            int delta = rule.TableauToFoundation * runs;
-            if (delta != 0) SessionStats.AddScoreToLastMove(delta);
-        }
-
-        private bool DetectTableauReveal(TableState before, TableState after, PileId sourcePileId)
-        {
-            if (sourcePileId.Type != PileType.Tableau) return false;
-            var prev = GetPileFromState(before, sourcePileId);
-            var next = GetPileFromState(after, sourcePileId);
-            if (prev == null || next == null) return false;
-            return IsReveal(prev, next);
-        }
-
-        private static bool IsReveal(PileState prev, PileState next)
-        {
-            return next.Cards.Count > 0
-                && next.Cards.Count < prev.Cards.Count
-                && !prev.IsFaceUp(next.Cards.Count - 1)
-                && next.IsFaceUp(next.Cards.Count - 1);
         }
 
         private static PileState GetPileFromState(TableState state, PileId pileId)
@@ -1202,16 +1266,7 @@ namespace Scene.Ingame
                 AudioService.Play(AudioCatalog.Card.Place);
             }
 
-            var stateBefore = GameService.CurrentState;
-            GameService.ExecuteMove(hint.Request);
-
-            var causedReveal = DetectTableauReveal(stateBefore, GameService.CurrentState, hint.Request.SourcePileId);
-            SessionStats.RecordMove(new ScoredMoveInfo(
-                MoveType.CardMove,
-                hint.Request.SourcePileId.Type,
-                hint.Request.TargetPileId.Type,
-                causedReveal));
-            ApplyPendingCollectionScore();
+            moveRunner.MoveCards(hint.Request);
             return true;
         }
     }

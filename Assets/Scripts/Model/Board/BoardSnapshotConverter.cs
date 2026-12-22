@@ -66,7 +66,8 @@ namespace Model.Board
                 ElapsedSeconds = dto.ElapsedSeconds,
                 UndoUsed = dto.UndoUsed,
                 HintUsed = dto.HintUsed,
-                HintCount = dto.HintCount
+                HintCount = dto.HintCount,
+                Trace = dto.Trace?.ToTrace()
             };
         }
 
@@ -115,7 +116,8 @@ namespace Model.Board
                 ElapsedSeconds = stats.ElapsedSeconds,
                 UndoUsed = stats.UndoUsed,
                 HintUsed = stats.HintUsed,
-                HintCount = stats.HintCount
+                HintCount = stats.HintCount,
+                Trace = RunTraceDto.From(stats.Trace)
             };
         }
     }

@@ -2,8 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
+using UnityEditor.Android;
+using UnityEditor.AddressableAssets;
+using UnityEditor.AddressableAssets.Build;
+using UnityEditor.AddressableAssets.Settings;
 using UnityEditor.Build.Reporting;
 using UnityEngine;
+using Unity.Android.Types;
 
 namespace Editor.Tools
 {
@@ -15,6 +20,7 @@ namespace Editor.Tools
         public static void BuildAndroid()
         {
             ConfigureAndroidSigning();
+            ConfigureAndroidDebugSymbols();
             EditorUserBuildSettings.buildAppBundle = true;
             BuildPlayer(BuildTarget.Android, Path.Combine(OutputRoot, "Android", "solitaire.aab"));
         }
@@ -23,6 +29,7 @@ namespace Editor.Tools
         {
             OverrideAndroidVersionCode();
             ConfigureAndroidSigning();
+            ConfigureAndroidDebugSymbols();
             EditorUserBuildSettings.buildAppBundle = true;
             BuildPlayer(BuildTarget.Android, Path.Combine(OutputRoot, "Android", "solitaire.aab"));
         }
@@ -30,6 +37,109 @@ namespace Editor.Tools
         public static void BuildWebGL()
         {
             BuildPlayer(BuildTarget.WebGL, Path.Combine(OutputRoot, "WebGL"));
+        }
+
+        /// <summary>Addressables 콘텐츠 신규 빌드(New Build). 산출물은 ServerData/[BuildTarget]/.</summary>
+        public static void BuildAddressables()
+        {
+            var previousProfileId = ApplyAddressablesProfileFromEnv();
+            Debug.Log($"[CI] Addressables player version: {AddressableAssetSettingsDefaultObject.Settings.PlayerBuildVersion}");
+            AddressableAssetSettings.BuildPlayerContent(out AddressablesPlayerBuildResult result);
+            RestoreAddressablesProfile(previousProfileId);
+            ExitWithAddressablesResult("build", result);
+        }
+
+        /// <summary>배포본 기준 콘텐츠 업데이트. CONTENT_STATE_PATH = 그 릴리스의 addressables_content_state.bin.</summary>
+        public static void UpdatePreviousBuild()
+        {
+            var statePath = Environment.GetEnvironmentVariable("CONTENT_STATE_PATH");
+            if (string.IsNullOrEmpty(statePath) || !File.Exists(statePath))
+            {
+                Debug.LogError($"[CI] CONTENT_STATE_PATH missing or not found: '{statePath}'");
+                EditorApplication.Exit(2);
+                return;
+            }
+
+            // 카탈로그 파일명은 content_state의 playerVersion에서 나오므로(docs §3.3), 현재
+            // 체크아웃이 그 릴리스 기준선이 아니면 배포본과 어긋난 델타가 조용히 만들어진다.
+            var state = ContentUpdateScript.LoadContentState(statePath);
+            if (state == null)
+            {
+                Debug.LogError($"[CI] content state unreadable: '{statePath}'");
+                EditorApplication.Exit(2);
+                return;
+            }
+            if (state.playerVersion != PlayerSettings.bundleVersion)
+            {
+                Debug.LogError($"[CI] content state playerVersion '{state.playerVersion}' != bundleVersion '{PlayerSettings.bundleVersion}' — checkout the release tag (or a branch from it).");
+                EditorApplication.Exit(2);
+                return;
+            }
+
+            var previousProfileId = ApplyAddressablesProfileFromEnv();
+            var settings = AddressableAssetSettingsDefaultObject.Settings;
+            var result = ContentUpdateScript.BuildContentUpdate(settings, statePath);
+            RestoreAddressablesProfile(previousProfileId);
+            if (result == null)
+            {
+                // BuildContentUpdate는 content state 검증 실패 시 null을 반환한다(예: 원격 카탈로그 OFF로 빌드된 릴리스).
+                Debug.LogError("[CI] Addressables content update failed: content state validation rejected the build (see errors above).");
+                EditorApplication.Exit(1);
+                return;
+            }
+            ExitWithAddressablesResult("content update", result);
+        }
+
+        /// <summary>프로필 전환 후 이전 프로필 id 반환. 미지정(null/빈)이면 현 활성 유지. 미존재 프로필이면 throw.</summary>
+        // 이전 프로필 id를 반환해 빌드 후 원복할 수 있게 한다 — activeProfileId는 에셋에
+        // 직렬화되므로 원복하지 않으면 로컬 실행이 Prod를 워킹트리에 남긴다.
+        internal static string ApplyAddressablesProfile(string profileName)
+        {
+            var settings = AddressableAssetSettingsDefaultObject.Settings;
+            var previousProfileId = settings.activeProfileId;
+            if (string.IsNullOrEmpty(profileName)) return previousProfileId;
+
+            var profileId = settings.profileSettings.GetProfileId(profileName);
+            if (string.IsNullOrEmpty(profileId))
+                throw new InvalidOperationException($"Addressables profile not found: '{profileName}'");
+            settings.activeProfileId = profileId;
+            Debug.Log($"[CI] Addressables profile: {profileName}");
+            return previousProfileId;
+        }
+
+        // ADDRESSABLES_PROFILE 미설정이면 활성 프로필 유지(로컬 개발 기본).
+        // CI는 Prod로 지정해 카탈로그/번들 URL에 CDN 호스트를 굽는다.
+        private static string ApplyAddressablesProfileFromEnv()
+        {
+            try
+            {
+                return ApplyAddressablesProfile(Environment.GetEnvironmentVariable("ADDRESSABLES_PROFILE"));
+            }
+            catch (InvalidOperationException e)
+            {
+                Debug.LogError($"[CI] {e.Message}");
+                EditorApplication.Exit(2);
+                // Exit가 즉시 종료를 보장하지 않는 호출 경로(비-batch)에서 뒤따르는
+                // Restore가 activeProfileId를 지우지 않도록 현 활성 id를 돌려준다.
+                return AddressableAssetSettingsDefaultObject.Settings.activeProfileId;
+            }
+        }
+
+        internal static void RestoreAddressablesProfile(string previousProfileId)
+        {
+            if (string.IsNullOrEmpty(previousProfileId)) return;
+            var settings = AddressableAssetSettingsDefaultObject.Settings;
+            if (settings.activeProfileId == previousProfileId) return;
+            settings.activeProfileId = previousProfileId;
+            AssetDatabase.SaveAssets();
+        }
+
+        private static void ExitWithAddressablesResult(string operation, AddressablesPlayerBuildResult result)
+        {
+            var error = result?.Error;
+            var succeeded = string.IsNullOrEmpty(error);
+            Debug.Log($"[CI] Addressables {operation} {(succeeded ? "Succeeded" : $"Failed: {error}")}");
+            EditorApplication.Exit(succeeded ? 0 : 1);
         }
 
         private static void OverrideAndroidVersionCode()
@@ -45,6 +155,14 @@ namespace Editor.Tools
             PlayerSettings.Android.bundleVersionCode = code;
             AssetDatabase.SaveAssets();
             Debug.Log($"[CI] Android versionCode: {current} -> {code}");
+        }
+
+        // Debug symbol settings live in per-user build settings, which CI starts fresh,
+        // so without this the AAB ships without symbols and Play Console can't symbolicate IL2CPP crashes.
+        private static void ConfigureAndroidDebugSymbols()
+        {
+            UserBuildSettings.DebugSymbols.level = DebugSymbolLevel.SymbolTable;
+            UserBuildSettings.DebugSymbols.format = DebugSymbolFormat.IncludeInBundle;
         }
 
         // PlayerSettings persists keystore path/alias but not passwords; without

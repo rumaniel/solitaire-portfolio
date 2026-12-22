@@ -12,6 +12,7 @@ namespace Service.LocalizationService
     public class LocalizationService : ILocalizationService, IDisposable
     {
         public const string PlayerPrefsLocaleKey = "i18n.locale";
+        public const string PseudoLocaleCode = "pseudo";
 
         private readonly Subject<Locale> localeSubject = new();
         private Locale currentLocale;
@@ -23,7 +24,7 @@ namespace Service.LocalizationService
         public Locale CurrentLocale => currentLocale;
 
         public IReadOnlyList<Locale> AvailableLocales
-            => LocalizationSettings.AvailableLocales?.Locales ?? (IReadOnlyList<Locale>)Array.Empty<Locale>();
+            => PlayerLocales(LocalizationSettings.AvailableLocales?.Locales);
 
         public Observable<Locale> OnLocaleChanged => localeSubject;
 
@@ -143,6 +144,13 @@ namespace Service.LocalizationService
             if (osMatch != null) return osMatch;
 
             return locales.FirstOrDefault(l => l.Identifier.Code == "en") ?? locales[0];
+        }
+
+        /// <summary>The locales a player may pick: everything in the project except the pseudo debug locale.</summary>
+        public static IReadOnlyList<Locale> PlayerLocales(IEnumerable<Locale> locales)
+        {
+            if (locales == null) return Array.Empty<Locale>();
+            return locales.Where(l => (l != null) && (l.Identifier.Code != PseudoLocaleCode)).ToList();
         }
 
         /// <summary>Public so EditMode tests can exercise it without the LocalizationSettings pipeline.</summary>

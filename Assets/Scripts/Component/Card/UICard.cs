@@ -1,3 +1,4 @@
+using System.Threading;
 using Cysharp.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Events;
@@ -17,8 +18,7 @@ namespace Component.Card
         IPointerClickHandler,
         IBeginDragHandler,
         IDragHandler,
-        IEndDragHandler,
-        IDropHandler
+        IEndDragHandler
     {
         private PlayingCard cardData;
         [SerializeField]
@@ -35,6 +35,20 @@ namespace Component.Card
         private GameObject highlightVisual;
         [SerializeField]
         private GameObject coverVisual;
+        [SerializeField]
+        private RectTransform shadowRect;
+        [SerializeField]
+        private float liftScale = 1.05f;
+        [SerializeField]
+        private float liftAngle = -2f;
+        [SerializeField]
+        private float liftDuration = 0.08f;
+        [SerializeField]
+        private Vector2 restShadowOffset = new Vector2(0f, -6f);
+        [SerializeField]
+        private Vector2 liftedShadowOffset = new Vector2(0f, -14f);
+        private CancellationTokenSource liftCts;
+        private bool layoutShadowVisible = true;
 
         [Required]
         public RectTransform rectTransform;
@@ -67,7 +81,6 @@ namespace Component.Card
         public UnityEvent<UICard> OnBeginDragEvent;
         public UnityEvent<Vector2> OnDragEvent;
         public UnityEvent<UICard> OnEndDragEvent;
-        public UnityEvent<UICard> OnDropEvent;
 
 
         [Button("Set Random Dummy Card Data")]
@@ -256,7 +269,7 @@ namespace Component.Card
 
         /// <summary>Brief horizontal shake for invalid-move feedback. Restores the original position;
         /// changes no card state. Ignores the call if a shake is already running.</summary>
-        public void Shake(float amplitude = 16f, float duration = 0.3f)
+        public void Shake(float amplitude = 24f, float duration = 0.3f)
         {
             if (shaking || rectTransform == null) return;
             ShakeAsync(amplitude, duration).Forget();
@@ -286,6 +299,75 @@ namespace Component.Card
                 shaking = false;
             }
         }
+
+        /// <summary>Shows or hides the drop shadow as decided by the pile layout; a lift overrides it until it ends.</summary>
+        public void SetShadowVisible(bool visible)
+        {
+            layoutShadowVisible = visible;
+            if (shadowRect != null) shadowRect.gameObject.SetActive(visible);
+        }
+
+        /// <summary>Tweens into the lifted pose; only the lead scales/tilts its root, every card moves its shadow.</summary>
+        public void BeginLift(bool isLead, bool tilt)
+        {
+            CancelLift();
+            // A card lifted off a stack no longer lies under anything, so it needs its shadow while dragged.
+            if (shadowRect != null) shadowRect.gameObject.SetActive(true);
+            liftCts = new CancellationTokenSource();
+            LiftAsync(isLead, CardLiftPose.Lifted(tilt, liftScale, liftAngle, liftedShadowOffset), liftCts.Token).Forget();
+        }
+
+        /// <summary>Cancels any lift tween and snaps root scale/rotation and shadow to rest, restoring the layout's shadow visibility.</summary>
+        public void EndLiftImmediate()
+        {
+            CancelLift();
+            var rest = CardLiftPose.Rest(restShadowOffset);
+            ApplyLift(true, rest.Scale, rest.AngleZ, rest.ShadowOffset);
+            if (shadowRect != null) shadowRect.gameObject.SetActive(layoutShadowVisible);
+        }
+
+        private void CancelLift()
+        {
+            if (liftCts == null) return;
+            liftCts.Cancel();
+            liftCts.Dispose();
+            liftCts = null;
+        }
+
+        private async UniTaskVoid LiftAsync(bool isLead, CardLiftPose target, CancellationToken token)
+        {
+            float fromScale = rectTransform.localScale.x;
+            float fromAngle = Mathf.DeltaAngle(0f, rectTransform.localEulerAngles.z);
+            Vector2 fromShadow = shadowRect != null ? shadowRect.anchoredPosition : target.ShadowOffset;
+
+            float elapsed = 0f;
+            while (elapsed < liftDuration)
+            {
+                // Untokenized Yield + manual check: a cancelled tween must exit silently and write nothing.
+                await UniTask.Yield();
+                if (token.IsCancellationRequested) return;
+                elapsed += Time.deltaTime;
+                float linear = Mathf.Clamp01(elapsed / liftDuration);
+                float t = 1f - ((1f - linear) * (1f - linear));
+                ApplyLift(isLead,
+                    Mathf.Lerp(fromScale, target.Scale, t),
+                    Mathf.Lerp(fromAngle, target.AngleZ, t),
+                    Vector2.Lerp(fromShadow, target.ShadowOffset, t));
+            }
+            ApplyLift(isLead, target.Scale, target.AngleZ, target.ShadowOffset);
+        }
+
+        private void ApplyLift(bool includeRoot, float scale, float angleZ, Vector2 shadowOffset)
+        {
+            if (includeRoot && rectTransform != null)
+            {
+                rectTransform.localScale = Vector3.one * scale;
+                rectTransform.localRotation = Quaternion.Euler(0f, 0f, angleZ);
+            }
+            if (shadowRect != null) shadowRect.anchoredPosition = shadowOffset;
+        }
+
+        private void OnDestroy() => CancelLift();
 
         #region Event Handlers
         public void OnPointerClick(PointerEventData eventData)
@@ -351,11 +433,6 @@ namespace Component.Card
         {
             if (!IsDraggable) return;
             OnEndDragEvent?.Invoke(this);
-        }
-
-        public void OnDrop(PointerEventData eventData)
-        {
-            OnDropEvent?.Invoke(this);
         }
         #endregion
     }

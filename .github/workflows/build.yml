@@ -78,6 +78,24 @@ jobs:
           done < <(find Assets/Packages -mindepth 3 -maxdepth 3 -type d -path "*/runtimes/*")
           echo "Stripped $stripped non-$TARGET runtime(s) from Assets/Packages."
 
+      # Addressables are pinned to DoNotBuildWithPlayer; without this step the
+      # player build would silently ship stale/no aa data (docs §3.5).
+      # PR builds are verification only — nothing is uploaded to R2.
+      - name: Build Addressables content
+        shell: bash
+        env:
+          ADDRESSABLES_PROFILE: Prod
+        run: |
+          set -euo pipefail
+          mkdir -p build-logs
+          "$UNITY" \
+            -batchmode \
+            -nographics \
+            -projectPath "$GITHUB_WORKSPACE" \
+            -buildTarget ${{ matrix.target }} \
+            -executeMethod Editor.Tools.CIBuilder.BuildAddressables \
+            -logFile "$GITHUB_WORKSPACE/build-logs/addressables-${{ matrix.target }}.log"
+
       - name: Build ${{ matrix.target }}
         shell: bash
         env:
@@ -117,5 +135,7 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: build-log-${{ matrix.target }}
-          path: build-logs/${{ matrix.target }}.log
+          path: |
+            build-logs/${{ matrix.target }}.log
+            build-logs/addressables-${{ matrix.target }}.log
           retention-days: 3

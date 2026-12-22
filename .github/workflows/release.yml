@@ -8,9 +8,10 @@ on:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
-# Default GITHUB_TOKEN omits pull-requests scope, so we declare it explicitly.
+# contents: write — the Addressables steps create the GitHub Release for the
+# tag and attach addressables_content_state-<target>.bin to it (docs §3.2).
 permissions:
-  contents: read
+  contents: write
   pull-requests: read
 
 # Single global group: parallel runs from different refs would otherwise
@@ -27,10 +28,16 @@ jobs:
     env:
       UNITY: /Applications/Unity/Hub/Editor/6000.3.15f1/Unity.app/Contents/MacOS/Unity
     steps:
-      - name: Checkout main
+      # Tag pushes build the tagged commit itself — the released AAB, the
+      # Addressables catalog version, and the attached content_state must all
+      # come from one commit (docs §3.2/§3.3); building main instead would
+      # drift if main advanced after tagging. Manual dispatch still uses main,
+      # even with a tag selected — so every upload/publish step below checks
+      # the push event too, not only a refs/tags/ ref (docs §3.6).
+      - name: Checkout release ref
         uses: actions/checkout@v5
         with:
-          ref: main
+          ref: ${{ github.event_name == 'push' && github.ref || 'main' }}
           # fetch-depth 0 + fetch-tags so the release-notes step can resolve
           # `git tag --list 'v*'` and `git log -1` on the tag's commit; the
           # default shallow clone fetches neither.
@@ -57,6 +64,69 @@ jobs:
             esac
           done < <(find Assets/Packages -mindepth 3 -maxdepth 3 -type d -path "*/runtimes/*")
           echo "Stripped $stripped non-Android runtime(s)."
+
+      # Tag must equal v<bundleVersion>: the remote catalog is named
+      # catalog_<bundleVersion>, so tagging without bumping the version would
+      # make the R2 upload overwrite the live catalog shipped clients poll.
+      - name: Guard — tag matches bundleVersion
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver=$(grep -E "^  bundleVersion:" ProjectSettings/ProjectSettings.asset | awk '{print $2}')
+          if [ "$GITHUB_REF_NAME" != "v${ver}" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match bundleVersion $ver (expected v${ver}). catalog_${ver} would collide with the live release — bump bundleVersion before tagging."
+            exit 1
+          fi
+
+      # Addressables are pinned to DoNotBuildWithPlayer, so content MUST be
+      # built explicitly before the player build (docs §3.5).
+      - name: Build Addressables content (Android)
+        shell: bash
+        env:
+          ADDRESSABLES_PROFILE: Prod
+        run: |
+          set -euo pipefail
+          mkdir -p build-logs
+          "$UNITY" \
+            -batchmode \
+            -nographics \
+            -projectPath "$GITHUB_WORKSPACE" \
+            -buildTarget Android \
+            -executeMethod Editor.Tools.CIBuilder.BuildAddressables \
+            -logFile "$GITHUB_WORKSPACE/build-logs/addressables-android.log"
+
+      # Tag pushes only: a manual dispatch builds main, not a release commit,
+      # so its content belongs to no release (its catalog is
+      # catalog_<ver>-ci.<run id>) and must not reach the CDN.
+      - name: Upload Addressables to R2 (Android)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        uses: ./.github/actions/addressables-upload
+        with:
+          target: Android
+          account-id: ${{ secrets.R2_ACCOUNT_ID }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+
+      # content_state.bin must be preserved per deployed release to build
+      # content-only updates later (docs §3.2). Tag pushes only — a manual
+      # dispatch builds main even with a tag selected, and its -ci content_state
+      # would clobber the release's and stop content-update.yml at the
+      # UpdatePreviousBuild guard.
+      - name: Attach content state to GitHub Release (Android)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" \
+              --notes "Automated release. Store builds via Play/itch; content state attached for Addressables content updates."
+          fi
+          cp Assets/AddressableAssetsData/Android/addressables_content_state.bin \
+            addressables_content_state-Android.bin
+          gh release upload "$GITHUB_REF_NAME" addressables_content_state-Android.bin --clobber
 
       - name: Determine next versionCode from Play Console
         id: nextcode
@@ -167,10 +237,14 @@ jobs:
 
           if [ -n "$LAST_TAG" ]; then
             SINCE=$(git log -1 --format=%aI "$LAST_TAG")
-            echo "Last release tag: $LAST_TAG (PRs merged after $SINCE)"
+            # Upper bound at HEAD's time: the checkout is the tagged commit, so
+            # PRs merged to main after tagging are not in this build and must
+            # not appear in its store notes.
+            UNTIL=$(git log -1 --format=%aI HEAD)
+            echo "Last release tag: $LAST_TAG (PRs merged $SINCE..$UNTIL)"
             CHANGELOG=$(gh pr list --repo "$GITHUB_REPOSITORY" \
               --base main --state merged \
-              --search "merged:>$SINCE" \
+              --search "merged:${SINCE}..${UNTIL}" \
               --limit 50 \
               --json number,title \
               --jq 'reverse | map("- \(.title) (#\(.number))") | join("\n")')
@@ -206,7 +280,12 @@ jobs:
           cat distribution/whatsnew/whatsnew-en-US
           echo "::endgroup::"
 
+      # Tag pushes only: a dispatch build from main bakes remote-content URLs
+      # (Prod catalog/bundles) that are never uploaded for that baseline —
+      # publishing it would ship a build with unresolvable skin references.
+      # Dispatch runs still produce the AAB as a workflow artifact.
       - name: Upload to Play Console internal track
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         uses: r0adkll/upload-google-play@v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_CONSOLE_SERVICE_ACCOUNT }}
@@ -230,7 +309,9 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: build-log-${{ steps.version.outputs.label }}
-          path: build-logs/release-android.log
+          path: |
+            build-logs/release-android.log
+            build-logs/addressables-android.log
           retention-days: 30
           if-no-files-found: warn
 
@@ -241,10 +322,11 @@ jobs:
     env:
       UNITY: /Applications/Unity/Hub/Editor/6000.3.15f1/Unity.app/Contents/MacOS/Unity
     steps:
-      - name: Checkout main
+      # Same tag-vs-main rationale as the Android job's checkout.
+      - name: Checkout release ref
         uses: actions/checkout@v5
         with:
-          ref: main
+          ref: ${{ github.event_name == 'push' && github.ref || 'main' }}
           fetch-depth: 0
           fetch-tags: true
 
@@ -268,6 +350,60 @@ jobs:
             esac
           done < <(find Assets/Packages -mindepth 3 -maxdepth 3 -type d -path "*/runtimes/*")
           echo "Stripped $stripped non-WebGL runtime(s)."
+
+      # Same guard as the Android job (see comment there).
+      - name: Guard — tag matches bundleVersion
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver=$(grep -E "^  bundleVersion:" ProjectSettings/ProjectSettings.asset | awk '{print $2}')
+          if [ "$GITHUB_REF_NAME" != "v${ver}" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match bundleVersion $ver (expected v${ver})."
+            exit 1
+          fi
+
+      # Same pairing as the Android job: DoNotBuildWithPlayer ⇒ explicit content build first.
+      - name: Build Addressables content (WebGL)
+        shell: bash
+        env:
+          ADDRESSABLES_PROFILE: Prod
+        run: |
+          set -euo pipefail
+          mkdir -p build-logs
+          "$UNITY" \
+            -batchmode \
+            -nographics \
+            -projectPath "$GITHUB_WORKSPACE" \
+            -buildTarget WebGL \
+            -executeMethod Editor.Tools.CIBuilder.BuildAddressables \
+            -logFile "$GITHUB_WORKSPACE/build-logs/addressables-webgl.log"
+
+      # Same tag-only guard as the Android job (see comment there).
+      - name: Upload Addressables to R2 (WebGL)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        uses: ./.github/actions/addressables-upload
+        with:
+          target: WebGL
+          account-id: ${{ secrets.R2_ACCOUNT_ID }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+
+      - name: Attach content state to GitHub Release (WebGL)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Single mac-mini runner serializes the two jobs, so view-then-create cannot race.
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" \
+              --notes "Automated release. Store builds via Play/itch; content state attached for Addressables content updates."
+          fi
+          cp Assets/AddressableAssetsData/WebGL/addressables_content_state.bin \
+            addressables_content_state-WebGL.bin
+          gh release upload "$GITHUB_REF_NAME" addressables_content_state-WebGL.bin --clobber
 
       - name: Build WebGL
         shell: bash
@@ -310,7 +446,9 @@ jobs:
           fi
           echo "$HOME/.butler" >> "$GITHUB_PATH"
 
+      # Same tag-only publish rule as the Play upload (see comment there).
       - name: Push to itch.io
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         shell: bash
         env:
           BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
@@ -347,6 +485,8 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: build-log-webgl-${{ steps.version.outputs.label }}
-          path: build-logs/release-webgl.log
+          path: |
+            build-logs/release-webgl.log
+            build-logs/addressables-webgl.log
           retention-days: 30
           if-no-files-found: warn

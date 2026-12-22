@@ -38,6 +38,7 @@ namespace Service.StatsService
             if (moveInfo.MoveType == MoveType.Undo)
             {
                 Current.UndoUsed = true;
+                Current.Trace = Current.Trace?.WithUndo();
                 Current.Score = Math.Max(0, Current.Score - lastScoreDelta);
                 lastScoreDelta = 0;
             }
@@ -46,9 +47,23 @@ namespace Service.StatsService
                 int newScore = Math.Max(0, Current.Score + CalculateScoreDelta(moveInfo));
                 lastScoreDelta = newScore - Current.Score; // store the APPLIED delta (post-clamp) so an undo reverses exactly what was applied
                 Current.Score = newScore;
+                if (moveInfo.MoveType == MoveType.StockRecycle) Current.Trace = Current.Trace?.WithStockRecycle();
             }
 
             statsSubject.OnNext(Current.Snapshot());
+        }
+
+        public void BeginTrace(TableState dealt)
+        {
+            if (frozen) return;
+            Current.Trace = RunTrace.Start(dealt);
+        }
+
+        public void ObserveTable(TableState table)
+        {
+            if (frozen || (Current.Trace == null)) return;
+            // The table changes before its move is recorded, so that move's number is one past the count.
+            Current.Trace = Current.Trace.Observe(table, Current.MoveCount + 1);
         }
 
         public void RecordScoreDelta(int delta)

@@ -376,8 +376,10 @@ namespace Tests.EditMode
         }
 
         [Test]
-        public void CanAutoComplete_StockHasCards_ReturnsFalse()
+        public void CanAutoComplete_StockCardWithNoFoundationPath_ReturnsFalse()
         {
+            // Stock cards no longer block auto-complete by themselves (see AutoCompleteStockTests);
+            // a 2♥ without its A♥ can never reach a foundation, so the finish would strand it.
             var state = BuildState(
                 stock: Pile(PileType.Stock, 0, 1, C(Rank.Two, Suit.Heart)),
                 tableaus: new[]
@@ -389,8 +391,9 @@ namespace Tests.EditMode
         }
 
         [Test]
-        public void CanAutoComplete_WasteHasCards_ReturnsFalse()
+        public void CanAutoComplete_WasteCardWithNoFoundationPath_ReturnsFalse()
         {
+            // A 2♥ without its A♥ can never reach a foundation, so the finish would strand it.
             var state = BuildState(
                 waste: FaceUpPile(PileType.Waste, 0, C(Rank.Two, Suit.Heart)),
                 tableaus: new[]
@@ -458,6 +461,7 @@ namespace Tests.EditMode
         [Test]
         public void GetAutoCompleteMoves_WhenCannotAutoComplete_ReturnsEmpty()
         {
+            // Only an unplayable stock card left: nothing can drain it.
             var state = BuildState(
                 stock: Pile(PileType.Stock, 0, 1, C(Rank.Two, Suit.Heart)));
 
@@ -545,7 +549,7 @@ namespace Tests.EditMode
             spiderHintService.Initialize(spiderRule);
 
             // State satisfies every Klondike auto-complete precondition:
-            // stock empty, waste empty, all tableau cards face-up, at least one card present.
+            // all tableau cards face-up and every card can drain onto a foundation.
             var state = new TableState(
                 EmptyPile(PileType.Stock),
                 EmptyPile(PileType.Waste),

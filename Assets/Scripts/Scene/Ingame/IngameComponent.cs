@@ -1,12 +1,12 @@
 using Component.Card;
 using Component.Card.Events;
-using Component.Game;
 using Cysharp.Threading.Tasks;
 using Data.Card;
 using Model.Card;
 using Model.Game;
 using R3;
 using Service.CardService;
+using System.Collections.Generic;
 using System.Threading;
 using UnityEngine;
 
@@ -16,7 +16,6 @@ namespace Scene.Ingame
     {
         [SerializeField] private UICardsController klondikeTable;
         [SerializeField] private UICardsController spiderTable;
-        [SerializeField] private WinCascadeAnimator winCascadeAnimator;
 
         private CardViewSet cards;
         private UICardsController active;
@@ -29,11 +28,8 @@ namespace Scene.Ingame
             active = klondikeTable;
         }
 
-        public UniTask PlayWinCascadeAsync(CancellationToken ct = default)
-            => winCascadeAnimator != null ? winCascadeAnimator.PlayAsync(ct) : UniTask.CompletedTask;
-
         /// <summary>Selects the controller for the given game type, toggles table visibility,
-        /// retargets the win cascade animator, and forwards a pending card service if set.</summary>
+        /// and forwards a pending card service if set.</summary>
         public void ActivateLayout(GameType gameType)
         {
             active = cards.For(gameType);
@@ -43,8 +39,6 @@ namespace Scene.Ingame
                 c.gameObject.SetActive(c == active);
             if (pendingCardService != null)
                 active.SetCardService(pendingCardService);
-            if (winCascadeAnimator != null)
-                winCascadeAnimator.SetController(active);
         }
 
         /// <summary>Forwards the card service to the active controller. Stored so it can be
@@ -67,6 +61,13 @@ namespace Scene.Ingame
         // --- Card Move Animation ---
 
         public CardMoveAnimator MoveAnimator => active?.MoveAnimator;
+
+        /// <summary>Completes when no moved card is on its way any more.</summary>
+        public UniTask WaitForCardsToLandAsync(CancellationToken ct)
+            => UniTask.WaitWhile(() => MoveAnimator.IsAnimating, cancellationToken: ct);
+
+        /// <summary>The cards on each foundation, bottom first, in pile order.</summary>
+        public IReadOnlyList<IReadOnlyList<UICard>> GetFoundationPiles() => active.GetFoundationPiles();
 
         public Vector3 GetCardWorldPosition(PileId pileId, int index)
             => active.GetCardWorldPosition(pileId, index);
@@ -97,16 +98,15 @@ namespace Scene.Ingame
         public void DespawnPile(PileId pileId)
             => active.DespawnPile(pileId);
 
+        public void ApplyPileShadows(PileId pileId, int uncoveredTopCount = 1)
+            => active.ApplyPileShadows(pileId, uncoveredTopCount);
+
         public void SetStockRestoreVisible(bool visible)
         {
             active.SetPlaceholderRestoreVisible(new PileId(PileType.Stock, 0), visible);
         }
 
-        public void RevertCardDrop(UICard card)
-        {
-            if (card == null) return;
-            card.RestoreToDragStartPosition();
-        }
+        public void RevertCardDrop() => active.RevertActiveDrag();
 
         public void MoveCardToPile(UICard card, Transform targetPileTransform)
         {

@@ -4,6 +4,7 @@ using Component.CodeInput;
 using Component.Settings;
 using Gateway.Snapshot;
 using Model.Game;
+using Model.Stats;
 using R3;
 using Scene.Ingame.View;
 using Scene.Lobby.View;
@@ -37,12 +38,24 @@ namespace Scene.Lobby
         [SerializeField] private Button playWithCodeButton;
         [SerializeField] private CodeInputView codeInputView;
 
+        [Header("Shared Deal")]
+        [SerializeField] private SharedDealPromptView sharedDealPrompt;
+
+        [Header("Toast")]
+        [SerializeField] private ToastView toastView;
+
         [Header("Localized Strings")]
         [SerializeField] private LocalizedString errorCodeInvalid;
-        [SerializeField] private LocalizedString dailyShareTemplate;
+        [SerializeField] private LocalizedString toastCopied;
+        [SerializeField] private LocalizedString toastUpdateApp;
+        [SerializeField] private LocalizedString sharedDealBody;
 
         public LocalizedString ErrorCodeInvalid => errorCodeInvalid;
-        public LocalizedString DailyShareTemplate => dailyShareTemplate;
+        public LocalizedString ToastCopied => toastCopied;
+        public LocalizedString ToastUpdateApp => toastUpdateApp;
+
+        /// <summary>Takes the game name and the saved game's elapsed time.</summary>
+        public LocalizedString SharedDealBody => sharedDealBody;
 
         private readonly Subject<TileSelection> tileSelectedSubject = new();
         private readonly Subject<Unit> dailyTileSelectedSubject = new();
@@ -63,6 +76,18 @@ namespace Scene.Lobby
         public void HideCodeInput() => codeInputView?.Hide();
         public void ShowCodeInputError(string message) => codeInputView?.ShowError(message);
 
+        /// <summary>True to start the shared deal, false to continue the saved game.</summary>
+        public Observable<bool> OnSharedDealDecisionObservable
+            => sharedDealPrompt != null ? sharedDealPrompt.OnDecision : Observable.Empty<bool>();
+
+        public Observable<Unit> OnSharedDealDismissObservable
+            => sharedDealPrompt != null ? sharedDealPrompt.OnDismiss : Observable.Empty<Unit>();
+
+        public void ShowSharedDealPrompt(string body) => sharedDealPrompt?.Show(body);
+        public void HideSharedDealPrompt() => sharedDealPrompt?.Hide();
+
+        public void ShowToast(string message) => toastView?.Show(message);
+
         public void ShowSettingPanel() => settingPanelView?.Show();
         public void HideSettingPanel() => settingPanelView?.Hide();
 
@@ -71,8 +96,8 @@ namespace Scene.Lobby
 
         public DailyTileView DailyTile => dailyTile;
 
-        public void ShowDailyResultsPanel(int score, int moves, float elapsedSeconds, int streak, string shareText, string dateLabel)
-            => dailyResultsPanel?.Show(score, moves, elapsedSeconds, streak, shareText, dateLabel);
+        public void ShowDailyResultsPanel(int puzzleNumber, int moves, float elapsedSeconds, RunTrace trace, int streak, string shareText)
+            => dailyResultsPanel?.Show(puzzleNumber, moves, elapsedSeconds, trace, streak, shareText);
 
         public void HideDailyResultsPanel()
             => dailyResultsPanel?.Hide();
@@ -98,6 +123,12 @@ namespace Scene.Lobby
             if (tileRt == null) return;
             if (tileRt.parent != target)
                 tileRt.SetParent(target, worldPositionStays: false);
+
+            // The list's layout group spaces every active child, so the slot the card left switches off.
+            target.gameObject.SetActive(true);
+            var other = expired ? dailyActiveSlot : dailyExpiredSlot;
+            if (other != null)
+                other.gameObject.SetActive(false);
         }
 
         private void Awake()

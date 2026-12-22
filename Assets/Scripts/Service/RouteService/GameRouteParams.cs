@@ -1,3 +1,7 @@
+using System.Collections.Generic;
+using System.Globalization;
+using Model.Game;
+
 namespace Service.RouteService
 {
     /// <summary>Constant keys for RouteService query parameters.</summary>
@@ -29,5 +33,16 @@ namespace Service.RouteService
 
         /// <summary>Mode value for Daily Challenge.</summary>
         public const string ModeDaily = "daily";
+
+        /// <summary>Ingame route query that replays one exact deal, e.g. a decoded game code.</summary>
+        public static Dictionary<string, string> ForDeal(Model.Game.GameType gameType, int variant, int seed)
+        {
+            return new Dictionary<string, string>
+            {
+                { GameType, gameType.ToString() },
+                { Variant, variant.ToString(CultureInfo.InvariantCulture) },
+                { Seed, seed.ToString(CultureInfo.InvariantCulture) },
+            };
+        }
     }
 }

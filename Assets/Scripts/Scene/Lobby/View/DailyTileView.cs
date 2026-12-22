@@ -4,6 +4,7 @@ using R3;
 using Shared;
 using TMPro;
 using UnityEngine;
+using UnityEngine.Localization;
 using UnityEngine.Localization.Components;
 using UnityEngine.UI;
 
@@ -21,14 +22,17 @@ namespace Scene.Lobby.View
         [Header("References")]
         [SerializeField] private Button button;
         [SerializeField] private TMP_Text dateText;
-        [SerializeField] private TMP_Text statusText;
+        [Tooltip("The status line's event. It needs the variables 'time' (string), 'score' and 'moves' (int).")]
+        [SerializeField] private LocalizeStringEvent statusLocalizer;
         [SerializeField] private TMP_Text streakText;
         [SerializeField] private LocalizeStringEvent streakLocalizer;
 
-        [Header("Status Copy")]
-        [SerializeField] private string notStartedLabel = "Play Today's Deal";
-        [SerializeField] private string inProgressLabel = "Continue";
-        [SerializeField] private string completedLabel = "Completed - Come back tomorrow";
+        [Header("Status Strings")]
+        [SerializeField] private LocalizedString notStartedStatus;
+        [SerializeField] private LocalizedString inProgressStatus;
+        [SerializeField] private LocalizedString inProgressTimedStatus;
+        [SerializeField] private LocalizedString completedStatus;
+        [SerializeField] private LocalizedString completedRecordStatus;
 
         private readonly Subject<Unit> clickSubject = new();
 
@@ -64,23 +68,46 @@ namespace Scene.Lobby.View
                 if (hasStreak) streakText.SetText("Streak: {0} day", currentStreak);
             }
 
-            if (statusText != null)
-            {
-                statusText.text = state switch
-                {
-                    DailyState.NotStarted => notStartedLabel,
-                    DailyState.InProgress => elapsedSeconds >= 0f
-                        ? $"{inProgressLabel} · {TimeFormatHelper.Format(elapsedSeconds)}"
-                        : inProgressLabel,
-                    DailyState.Completed when completedRecord != null =>
-                        $"{completedLabel}\nScore {completedRecord.Score} · {TimeFormatHelper.Format(completedRecord.ElapsedSeconds)} · {completedRecord.MoveCount} moves",
-                    DailyState.Completed => completedLabel,
-                    _ => string.Empty,
-                };
-            }
+            if (statusLocalizer != null)
+                ApplyStatus(state, completedRecord, elapsedSeconds);
 
             if (button != null)
                 button.interactable = true;
+        }
+
+        private void ApplyStatus(DailyState state, DailyRecord completedRecord, float elapsedSeconds)
+        {
+            switch (state)
+            {
+                case DailyState.NotStarted:
+                    ShowStatus(notStartedStatus);
+                    break;
+                case DailyState.InProgress when elapsedSeconds >= 0f:
+                    statusLocalizer.SetStringVar("time", TimeFormatHelper.Format(elapsedSeconds));
+                    ShowStatus(inProgressTimedStatus);
+                    break;
+                case DailyState.InProgress:
+                    ShowStatus(inProgressStatus);
+                    break;
+                case DailyState.Completed when completedRecord != null:
+                    statusLocalizer.SetIntVar("score", completedRecord.Score);
+                    statusLocalizer.SetIntVar("moves", completedRecord.MoveCount);
+                    statusLocalizer.SetStringVar("time", TimeFormatHelper.Format(completedRecord.ElapsedSeconds));
+                    ShowStatus(completedRecordStatus);
+                    break;
+                case DailyState.Completed:
+                    ShowStatus(completedStatus);
+                    break;
+            }
+
+            // The event is saved switched off: enabled from the start it would show its own first string until this call.
+            statusLocalizer.enabled = true;
+        }
+
+        /// <summary>Switches the status line to another string. SetReference keeps the event's variables; assigning a new StringReference would drop them.</summary>
+        private void ShowStatus(LocalizedString status)
+        {
+            statusLocalizer.StringReference.SetReference(status.TableReference, status.TableEntryReference);
         }
     }
 }

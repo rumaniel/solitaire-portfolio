@@ -45,6 +45,8 @@ namespace Component.Card
 
         private CardBindingInfo activeDrag;
         private readonly List<CardBindingInfo> activeDragStack = new List<CardBindingInfo>();
+        private readonly List<DropZone> dropZones = new List<DropZone>();
+        private readonly Vector3[] cornerBuffer = new Vector3[4];
 
         public Observable<CardDragStarted> OnCardDragStartedAsObservable() => onCardDragStartedSubject;
         public Observable<CardDragCanceled> OnCardDragCanceledAsObservable() => onCardDragCanceledSubject;
@@ -64,18 +66,18 @@ namespace Component.Card
 
         private void Start()
         {
-            EnsureCoverDoesNotBlockDrops();
+            EnsureCoverIsRaycastTransparent();
             foreach (var placeHolder in placeholders)
             {
                 SubscribePlaceHolder(placeHolder);
             }
         }
 
-        /// <summary>The cover hosts the cards being dragged (rendered on top of the table). It must
-        /// not block raycasts — otherwise a dragged card sits under the pointer and occludes the drop
-        /// target beneath it, so OnDrop never reaches the destination pile and every drag-drop
-        /// silently cancels. Enforced here (not per-prefab) so any table wired up stays drop-correct.</summary>
-        private void EnsureCoverDoesNotBlockDrops()
+        /// <summary>The cover hosts the cards being dragged (rendered on top of the table). Drops are
+        /// resolved by geometry, not raycasts, but the cover must still stay raycast-transparent so
+        /// nothing parked on it can swallow taps or drags meant for the table beneath. Enforced here
+        /// (not per-prefab) so any table wired up behaves the same.</summary>
+        private void EnsureCoverIsRaycastTransparent()
         {
             if (coverRootTransform == null) return;
             // TryGetComponent, not `?? AddComponent`: GetComponent returns a Unity fake-null when the
@@ -149,16 +151,13 @@ namespace Component.Card
         private void SubscribePlaceHolder(UIPlaceHolder placeHolder)
         {
             if (placeHolder == null) return;
-            placeHolder.OnDropEvent.RemoveAllListeners();
             placeHolder.OnClickEvent.RemoveAllListeners();
-            placeHolder.OnDropEvent.AddListener((p) => OnPlaceHolderDrop(p));
             placeHolder.OnClickEvent.AddListener((p) => OnPlaceHolderClick(p));
         }
 
         private void UnsubscribePlaceHolder(UIPlaceHolder placeHolder)
         {
             if (placeHolder == null) return;
-            placeHolder.OnDropEvent.RemoveAllListeners();
             placeHolder.OnClickEvent.RemoveAllListeners();
         }
 
@@ -190,11 +189,9 @@ namespace Component.Card
             card.SetPile(sourcePileId);
             card.OnBeginDragEvent.RemoveAllListeners();
             card.OnEndDragEvent.RemoveAllListeners();
-            card.OnDropEvent.RemoveAllListeners();
             card.OnPointerClickEvent.RemoveAllListeners();
             card.OnBeginDragEvent.AddListener((c) => OnBeginDrag(c));
             card.OnEndDragEvent.AddListener((c) => OnEndDrag(c));
-            card.OnDropEvent.AddListener((c) => OnCardDrop(c));
             card.OnPointerClickEvent.AddListener((c) => OnCardClick(c));
         }
 
@@ -208,7 +205,6 @@ namespace Component.Card
             {
                 card.OnBeginDragEvent.RemoveAllListeners();
                 card.OnEndDragEvent.RemoveAllListeners();
-                card.OnDropEvent.RemoveAllListeners();
                 card.OnPointerClickEvent.RemoveAllListeners();
             }
 
@@ -273,6 +269,23 @@ namespace Component.Card
             }
         }
 
+        /// <summary>Applies <see cref="CardShadowRule"/> to every spawned card of the pile; call after the pile is laid out.</summary>
+        /// <param name="uncoveredTopCount">Top cards laid out apart from the stack (the fanned waste count).</param>
+        public void ApplyPileShadows(PileId pileId, int uncoveredTopCount = 1)
+        {
+            var placeholder = GetPlaceholder(pileId);
+            var offset = placeholder != null ? placeholder.CardOffset : Vector2.zero;
+
+            int count = 0;
+            foreach (var card in activeCards)
+                if (card != null && cardBindingMap.TryGetValue(card, out var b) && b.SourcePileId.Equals(pileId))
+                    count++;
+
+            foreach (var card in activeCards)
+                if (card != null && cardBindingMap.TryGetValue(card, out var b) && b.SourcePileId.Equals(pileId))
+                    card.SetShadowVisible(CardShadowRule.IsVisible(b.SourceIndex, count, offset, uncoveredTopCount));
+        }
+
         public void SetPlaceholderRestoreVisible(PileId pileId, bool visible)
         {
             var placeholder = GetPlaceholder(pileId);
@@ -328,28 +341,15 @@ namespace Component.Card
             return null;
         }
 
-        /// <summary>
-        /// Returns every active UICard whose source pile is a Foundation, in pile/index order
-        /// (lowest pile index first, then lowest card index first).
-        /// </summary>
-        public IReadOnlyList<UICard> GetFoundationCards()
+        /// <summary>The cards on each foundation, bottom first, in pile order.</summary>
+        public IReadOnlyList<IReadOnlyList<UICard>> GetFoundationPiles()
         {
-            var result = new List<UICard>();
-            foreach (var card in activeCards)
-            {
-                if (card == null) continue;
-                if (cardBindingMap.TryGetValue(card, out var b)
-                    && b.SourcePileId.Type == PileType.Foundation)
-                    result.Add(card);
-            }
-            result.Sort((a, b) =>
-            {
-                cardBindingMap.TryGetValue(a, out var ba);
-                cardBindingMap.TryGetValue(b, out var bb);
-                int pileCmp = ba.SourcePileId.Index.CompareTo(bb.SourcePileId.Index);
-                return pileCmp != 0 ? pileCmp : ba.SourceIndex.CompareTo(bb.SourceIndex);
-            });
-            return result;
+            return activeCards
+                .Where(card => (card != null) && cardBindingMap.TryGetValue(card, out var b) && (b.SourcePileId.Type == PileType.Foundation))
+                .GroupBy(card => cardBindingMap[card].SourcePileId.Index)
+                .OrderBy(pile => pile.Key)
+                .Select(pile => (IReadOnlyList<UICard>)pile.OrderBy(card => cardBindingMap[card].SourceIndex).ToList())
+                .ToList();
         }
 
         /// <summary>
@@ -485,6 +485,10 @@ namespace Component.Card
             for (int i = 1; i < activeDragStack.Count; i++)
                 activeDragStack[i].Card.rectTransform.SetParent(card.rectTransform, true);
 
+            // Riders are children of the lead, so only the lead scales — the run lifts as one rigid unit.
+            for (int i = 0; i < activeDragStack.Count; i++)
+                activeDragStack[i].Card.BeginLift(isLead: i == 0, tilt: activeDragStack.Count == 1);
+
             onCardDragStartedSubject.OnNext(new CardDragStarted(binding.Card, binding.Card.GetCard(), binding.SourcePileId, binding.SourceIndex));
         }
 
@@ -514,16 +518,35 @@ namespace Component.Card
             Debug.Log($"OnEndDrag: {card.name}");
             if (activeDrag.Card == null) return;
 
+            // Measured while still lifted so the overlap matches where the player sees the card.
+            ResolveDropByOverlap(card);
+            EndLift(activeDragStack);
+
             if (!isDropResolved)
             {
-                foreach (var b in activeDragStack)
-                    b.Card.RestoreToDragStartPosition();
-
+                RevertActiveDrag();
                 onCardDragCanceledSubject.OnNext(new CardDragCanceled(activeDrag.Card, activeDrag.Card.GetCard(), activeDrag.SourcePileId, activeDrag.SourceIndex));
             }
 
             activeDrag = default;
             activeDragStack.Clear();
+        }
+
+        /// <summary>Returns the whole dragged run to where it was picked up — riders too, which are
+        /// parented to the lead mid-drag and would otherwise stay nested under it.</summary>
+        public void RevertActiveDrag()
+        {
+            EndLift(activeDragStack);
+            foreach (var b in activeDragStack)
+                if (b.Card != null) b.Card.RestoreToDragStartPosition();
+        }
+
+        /// <summary>Snaps every card out of its lift. Must run before any restore/reparent:
+        /// SetParent(worldPositionStays: true) would otherwise bake the lift scale into the new parent.</summary>
+        private static void EndLift(List<CardBindingInfo> stack)
+        {
+            foreach (var b in stack)
+                if (b.Card != null) b.Card.EndLiftImmediate();
         }
 
         /// <summary>
@@ -539,6 +562,9 @@ namespace Component.Card
                 $"Source pile: {activeDrag.SourcePileId} index: {activeDrag.SourceIndex}");
 
             var canceledBinding = activeDrag;
+
+            EndLift(activeDragStack);
+            if (canceledBinding.Card != null) canceledBinding.Card.EndLiftImmediate();
 
             bool leadRestored = false;
 
@@ -568,36 +594,64 @@ namespace Component.Card
             }
         }
 
-        private void OnPlaceHolderDrop(UIPlaceHolder placeHolder)
+        /// <summary>Drops onto every pile the dragged card covers, ranked by overlap; the presenter
+        /// takes the first one the rules accept. A single point (pointer or card center) missed
+        /// whenever the card was grabbed off-center or released in a column gap.</summary>
+        private void ResolveDropByOverlap(UICard card)
         {
-            if (placeHolder == null) return;
-            if (activeDrag.Card == null) return;
+            var camera = Camera.main;
+            if (camera == null) return;
+
+            var candidates = DropTargetRanking.Rank(ScreenBounds(card.rectTransform, camera), activeDrag.SourcePileId, CollectDropZones(camera));
+            if (candidates.Count == 0) return;
 
             isDropResolved = true;
-            Debug.Log($"OnPlaceHolderDrop: {placeHolder.name}");
+            Debug.Log($"Drop candidates: {string.Join(", ", candidates)}");
             onCardDroppedOnPileSubject.OnNext(new CardDroppedOnPile(
                 activeDrag.Card,
                 activeDrag.Card.GetCard(),
                 activeDrag.SourcePileId,
                 activeDrag.SourceIndex,
-                placeHolder.PileId,
+                candidates,
                 activeDragStack.Count));
         }
 
-        private void OnCardDrop(UICard card)
+        /// <summary>Each pile's zone spans its placeholder and every card laid on it, so a tableau
+        /// column counts from its base down to its last card.</summary>
+        private List<DropZone> CollectDropZones(Camera camera)
         {
-            if (card == null) return;
-            if (activeDrag.Card == null) return;
-
-            Debug.Log($"OnCardDrop: {card.name}");
-            onCardDroppedOnPileSubject.OnNext(new CardDroppedOnPile(
-                activeDrag.Card,
-                activeDrag.Card.GetCard(),
-                activeDrag.SourcePileId,
-                activeDrag.SourceIndex,
-                card.PileId,
-                activeDragStack.Count));
+            dropZones.Clear();
+            foreach (var placeHolder in placeholders)
+            {
+                if ((placeHolder == null) || !placeHolder.isActiveAndEnabled) continue;
+                var bounds = ScreenBounds((RectTransform)placeHolder.transform, camera);
+                foreach (var card in activeCards)
+                {
+                    if ((card == null) || !cardBindingMap.TryGetValue(card, out var binding)) continue;
+                    if (!binding.SourcePileId.Equals(placeHolder.PileId)) continue;
+                    bounds = Encapsulate(bounds, ScreenBounds(card.rectTransform, camera));
+                }
+                dropZones.Add(new DropZone(placeHolder.PileId, bounds));
+            }
+            return dropZones;
         }
+
+        private Rect ScreenBounds(RectTransform rectTransform, Camera camera)
+        {
+            rectTransform.GetWorldCorners(cornerBuffer);
+            var min = RectTransformUtility.WorldToScreenPoint(camera, cornerBuffer[0]);
+            var max = min;
+            for (int i = 1; i < cornerBuffer.Length; i++)
+            {
+                var point = RectTransformUtility.WorldToScreenPoint(camera, cornerBuffer[i]);
+                min = Vector2.Min(min, point);
+                max = Vector2.Max(max, point);
+            }
+            return Rect.MinMaxRect(min.x, min.y, max.x, max.y);
+        }
+
+        private static Rect Encapsulate(Rect a, Rect b) =>
+            Rect.MinMaxRect(Mathf.Min(a.xMin, b.xMin), Mathf.Min(a.yMin, b.yMin), Mathf.Max(a.xMax, b.xMax), Mathf.Max(a.yMax, b.yMax));
 
         private void OnCardClick(UICard card)
         {

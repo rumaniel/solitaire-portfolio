@@ -10,7 +10,7 @@ namespace Model.App
         /// <summary>Daily share text — appended via the {url} token.</summary>
         string DailyPlayUrl { get; }
 
-        /// <summary>Challenge share text — appended via the {url} token.</summary>
+        /// <summary>Base of the challenge link; is a page path that ends with "/", and the game code is added as "?c=".</summary>
         string ChallengePlayUrl { get; }
 
         /// <summary>Max number of <c>DailyRecord</c> entries to keep on disk.</summary>

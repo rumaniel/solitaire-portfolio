@@ -14,7 +14,7 @@ namespace Component.Game
     public class DealLoadingAnimator : MonoBehaviour
     {
         [Header("Hop")]
-        [SerializeField, Min(0f)] private float hopHeight = 28f;
+        [SerializeField, Min(0f)] private float hopHeight = 42f;
         [SerializeField, Min(0.1f)] private float cycleDuration = 0.9f;
         // Fraction of each child's cycle spent airborne. Small = crisp one-at-a-time hops
         // with a grounded gap between them; 1 = a continuous wave with no child ever resting.

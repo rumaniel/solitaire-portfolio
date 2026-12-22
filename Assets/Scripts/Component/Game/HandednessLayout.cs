@@ -2,26 +2,15 @@ using Core;
 using R3;
 using Service.LayoutService;
 using UnityEngine;
+using UnityEngine.UI;
 using VContainer;
 
 namespace Component.Game
 {
-    /// <summary>Activates one of two pre-laid-out toolbar roots based on
-    /// `ILayoutService.IsLeftHanded`. Both roots stay parented in the scene as Prefab Variants of
-    /// the bottom toolbar; only one is active at a time. The toggle is the Settings panel's
-    /// `leftHandedToggle`.
-    ///
-    /// SCOPE: only the bottom toolbar (hint / undo / new game buttons + dragging affordance) is
-    /// swap-eligible. The HUD (score / time / moves) lives outside this swap because
-    /// `IngameComponent.hudView` is a single SerializeField — putting two HUD copies inside the
-    /// swap would mean the inactive copy never receives presenter updates.</summary>
+    /// <summary>Mirrors the bottom toolbar's button order for left-handed play. The top bar is not mirrored.</summary>
     public class HandednessLayout : ComponentBase
     {
-        // Each root is a Prefab Variant of the same toolbar with anchors mirrored for left vs
-        // right thumb. Wire both in Inspector. Do NOT include the HUD inside either root —
-        // the presenter's single `hudView` reference can't follow a swap.
-        [SerializeField] private GameObject rightHandedRoot;
-        [SerializeField] private GameObject leftHandedRoot;
+        [SerializeField] private HorizontalLayoutGroup toolbar;
 
         [Inject] private ILayoutService LayoutService { get; set; }
 
@@ -45,8 +34,7 @@ namespace Component.Game
 
         private void ApplyLeftHanded(bool leftHanded)
         {
-            if (rightHandedRoot != null) rightHandedRoot.SetActive(!leftHanded);
-            if (leftHandedRoot != null) leftHandedRoot.SetActive(leftHanded);
+            toolbar.reverseArrangement = leftHanded;
         }
     }
 }

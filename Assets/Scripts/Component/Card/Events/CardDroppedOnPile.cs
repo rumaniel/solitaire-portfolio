@@ -1,10 +1,11 @@
+using System.Collections.Generic;
 using Model.Card;
 using Model.Game;
 
 namespace Component.Card.Events
 {
     /// <summary>
-    /// Raised when a dragged card is dropped on a target pile.
+    /// Raised when a dragged card is released over one or more piles.
     /// </summary>
     public readonly struct CardDroppedOnPile
     {
@@ -12,7 +13,8 @@ namespace Component.Card.Events
         public PlayingCard Card { get; }
         public PileId SourcePileId { get; }
         public int SourceIndex { get; }
-        public PileId TargetPileId { get; }
+        /// <summary>Piles the card was released over, most-covered first. Try them in order against the rules.</summary>
+        public IReadOnlyList<PileId> TargetCandidates { get; }
         /// <summary>Number of cards in the dragged stack. 1 for single-card drops.</summary>
         public int Count { get; }
 
@@ -21,14 +23,14 @@ namespace Component.Card.Events
             PlayingCard card,
             PileId sourcePileId,
             int sourceIndex,
-            PileId targetPileId,
+            IReadOnlyList<PileId> targetCandidates,
             int count = 1)
         {
             CardView = cardView;
             Card = card;
             SourcePileId = sourcePileId;
             SourceIndex = sourceIndex;
-            TargetPileId = targetPileId;
+            TargetCandidates = targetCandidates;
             Count = count;
         }
     }

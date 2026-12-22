@@ -13,7 +13,7 @@ namespace Service.SkinService
         ReadOnlyReactiveProperty<SkinId> CurrentSkinId { get; }
         ReadOnlyReactiveProperty<CardSpriteSet> CurrentSpriteSet { get; }
 
-        /// <summary>Restores the saved skin (or default) and loads its sprite set. Call once at app start.</summary>
+        /// <summary>Restores the saved skin and loads its sprite set; uses the default if the saved skin is unknown or fails to load (preference kept). Call once at app start.</summary>
         UniTask InitializeAsync();
 
         /// <summary>Switches to the given skin: loads new set, releases previous handle, persists selection.</summary>

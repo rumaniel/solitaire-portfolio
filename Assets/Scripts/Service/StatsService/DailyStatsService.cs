@@ -104,6 +104,7 @@ namespace Service.StatsService
                 Score = session != null ? session.Score : 0,
                 MoveCount = session != null ? session.MoveCount : 0,
                 ElapsedSeconds = session != null ? session.ElapsedSeconds : 0f,
+                Trace = RunTraceDto.From(session?.Trace),
             });
 
             TrimHistory();
@@ -138,14 +139,7 @@ namespace Service.StatsService
 
         private bool IsConsecutiveWithLastCompletion(DateTime utcNow)
         {
-            if (string.IsNullOrEmpty(Stats.LastCompletedDateKey))
-                return false;
-            if (!DateTime.TryParseExact(
-                    Stats.LastCompletedDateKey,
-                    "yyyy-MM-dd",
-                    System.Globalization.CultureInfo.InvariantCulture,
-                    System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
-                    out var last))
+            if (!DailySeed.TryParseDateKey(Stats.LastCompletedDateKey, out var last))
                 return false;
             // Integer comparison rejects negative deltas from clock rollback
             // and avoids floating-point edge cases.

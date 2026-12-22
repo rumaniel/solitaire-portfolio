@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Globalization;
 using System.Threading;
 using Cysharp.Threading.Tasks;
 using Data.Audio;
@@ -8,10 +6,13 @@ using Model.Game;
 using R3;
 using Scene.Ingame;
 using Service.AudioService;
+using Service.ClipboardService;
+using Service.DeepLinkService;
 using Service.GameService;
 using Service.LocalizationService;
 using Service.RouteService;
 using Service.StatsService;
+using UnityEngine;
 using UnityEngine.Localization;
 
 namespace Scene.Shared
@@ -28,8 +29,11 @@ namespace Scene.Shared
         private readonly ISessionStatsService _sessionStats;
         private readonly ILifetimeStatsService _lifetimeStats;
         private readonly IRouteService _routeService;
+        private readonly IDeepLinkService _deepLinks;
+        private readonly IClipboardService _clipboard;
         private readonly ILocalizationService _localization;
         private readonly ShellFlowCallbacks _callbacks;
+        private bool _returningToLobby;
 
         public ShellFlowController(
             IngameShellView shell,
@@ -37,6 +41,8 @@ namespace Scene.Shared
             ISessionStatsService sessionStats,
             ILifetimeStatsService lifetimeStats,
             IRouteService routeService,
+            IDeepLinkService deepLinks,
+            IClipboardService clipboard,
             ILocalizationService localization,
             ShellFlowCallbacks callbacks)
         {
@@ -45,6 +51,8 @@ namespace Scene.Shared
             _sessionStats = sessionStats;
             _lifetimeStats = lifetimeStats;
             _routeService = routeService;
+            _deepLinks = deepLinks;
+            _clipboard = clipboard;
             _localization = localization;
             _callbacks = ValidateCallbacks(callbacks);
         }
@@ -173,14 +181,29 @@ namespace Scene.Shared
                 })
                 .AddTo(disposable);
 
-            _shell.OnCopyCodeObservable()
-                .Subscribe(code =>
+            _shell.OnWinCopyObservable()
+                .Subscribe(_ =>
                 {
-                    if (string.IsNullOrEmpty(code)) return;
-                    _shell.CopyToClipboard(code);
-                    ShowLocalizedToastAsync(_shell.ToastCodeCopied).Forget();
+                    var text = _shell.WinShareText;
+                    if (string.IsNullOrEmpty(text)) return;
+                    if (!_clipboard.Copy(text)) return;
+                    ShowLocalizedToastAsync(_shell.ToastCopied).Forget();
                     _audio.Play(AudioCatalog.UI.Click);
                 })
+                .AddTo(disposable);
+
+            _shell.OnWinTwitterObservable()
+                .Subscribe(_ =>
+                {
+                    var text = _shell.WinShareText;
+                    if (string.IsNullOrEmpty(text)) return;
+                    Application.OpenURL(ShareIntents.TwitterUrl(text));
+                    _audio.Play(AudioCatalog.UI.Click);
+                })
+                .AddTo(disposable);
+
+            _shell.OnWinSoundObservable()
+                .Subscribe(key => _audio.Play(key))
                 .AddTo(disposable);
 
             _shell.OnStatsObservable()
@@ -232,7 +255,7 @@ namespace Scene.Shared
                 {
                     // Pause panel stays visible underneath — closing the code input returns here.
                     _audio.Play(AudioCatalog.UI.Click);
-                    _shell.ShowCodeInput(ClipboardGameCodeReader.ReadOrEmpty());
+                    _shell.ShowCodeInput(_clipboard.ReadGameCodeOrEmpty());
                 })
                 .AddTo(disposable);
 
@@ -246,22 +269,80 @@ namespace Scene.Shared
                         return;
                     }
 
-                    var (gameType, seed) = result.Value;
+                    var (gameType, variant, seed) = result.Value;
                     _shell.HideCodeInput();
-                    // Code entry is only reachable from the pause panel — leave the pause context
-                    // before navigating, or the audio/timer would stay paused into the new game.
-                    _shell.HidePausePanel();
-                    _sessionStats.Resume();
-                    _audio.UnPause();
-                    // All game types live in the Ingame scene; a cross-game code re-enters the
-                    // same route and the presenters re-evaluate ownership by GameType.
-                    _routeService.NavigateAsync("Ingame", new Dictionary<string, string>
-                    {
-                        { GameRouteParams.GameType, gameType.ToString() },
-                        { GameRouteParams.Seed, seed.ToString(CultureInfo.InvariantCulture) },
-                    }).Forget();
+                    // Starting the deal here would replace the saved game and record it as lost; the Lobby
+                    // asks first, so the code waits as a link and the pending-link reaction goes back there.
+                    _deepLinks.Submit(PendingLink.Deal(gameType, variant, seed, GameCode.Encode(gameType, variant, seed)));
                 })
                 .AddTo(disposable);
+
+            WirePendingLinks(disposable);
+        }
+
+        /// <summary>Decides a waiting link whenever it changes or a scene change ends, for as long as <paramref name="disposable"/> lives.</summary>
+        private void WirePendingLinks(CompositeDisposable disposable)
+        {
+            var wiredCts = new CancellationTokenSource();
+            var wired = wiredCts.Token;
+            disposable.Add(Disposable.Create(() =>
+            {
+                wiredCts.Cancel();
+                wiredCts.Dispose();
+            }));
+
+            Observable.CombineLatest(_deepLinks.Pending, _routeService.IsNavigating, InGameLinkPolicy.Decide)
+                .Where(action => action != InGameLinkAction.None)
+                .Subscribe(_ => ActOnPendingLinkAsync(wired).Forget())
+                .AddTo(disposable);
+        }
+
+        private async UniTaskVoid ActOnPendingLinkAsync(CancellationToken wired)
+        {
+            // IsNavigating turns false inside RouteService's finally, which then clears the blocker; a
+            // navigation started inline there would lose its blocker, so act on the next frame instead.
+            if (await UniTask.Yield(wired).SuppressCancellationThrow())
+                return;
+
+            switch (InGameLinkPolicy.Decide(_deepLinks.Pending.CurrentValue, _routeService.IsNavigating.CurrentValue))
+            {
+                case InGameLinkAction.ToastUpdateApp:
+                    _deepLinks.Consume();
+                    ShowLocalizedToastAsync(_shell.ToastUpdateApp).Forget();
+                    break;
+                case InGameLinkAction.ReturnToLobby:
+                    await ReturnToLobbyAsync(wired);
+                    break;
+            }
+        }
+
+        /// <summary>Leaves for the Lobby with the game saved; the link stays pending for the Lobby to take.</summary>
+        private async UniTask ReturnToLobbyAsync(CancellationToken wired)
+        {
+            if (_returningToLobby)
+                return;
+
+            _returningToLobby = true;
+            try
+            {
+                await LobbyReturn.RunAsync(
+                    cleanUp: () =>
+                    {
+                        _shell.HidePausePanel();
+                        _shell.HideCodeInput();
+                        _sessionStats.Resume();
+                        _audio.UnPause();
+                    },
+                    flushSave: _callbacks.FlushSnapshot,
+                    stillWanted: () => !wired.IsCancellationRequested
+                        && (InGameLinkPolicy.Decide(_deepLinks.Pending.CurrentValue, _routeService.IsNavigating.CurrentValue)
+                            == InGameLinkAction.ReturnToLobby),
+                    goBack: () => _routeService.GoBackAsync());
+            }
+            finally
+            {
+                _returningToLobby = false;
+            }
         }
 
         /// <summary>

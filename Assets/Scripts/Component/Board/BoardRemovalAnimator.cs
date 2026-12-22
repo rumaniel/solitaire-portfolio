@@ -20,8 +20,8 @@ namespace Component.Board
         [SerializeField, Min(0.05f)] private float duration = 0.6f;
         [SerializeField, Min(0.05f)] private float playToWasteDuration = 0.24f;
         [SerializeField] private float spinDegrees = 540f;               // total |Z| spin; direction randomized per card
-        [SerializeField, Min(0f)] private float horizontalDrift = 120f;  // random horizontal drift while falling
-        [SerializeField, Min(0f)] private float extraFallPadding = 200f; // ensures the card clears the bottom edge
+        [SerializeField, Min(0f)] private float horizontalDrift = 180f;  // random horizontal drift while falling
+        [SerializeField, Min(0f)] private float extraFallPadding = 300f; // ensures the card clears the bottom edge
         [SerializeField] private AnimationCurve ease = AnimationCurve.EaseInOut(0f, 0f, 1f, 1f);
 
         [Header("Fade")]

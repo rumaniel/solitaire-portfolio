@@ -21,6 +21,9 @@ third-party components listed below.
 | TextMesh Pro | Unity Technologies | Unity Companion License | https://unity.com/legal/licenses/unity-companion-license |
 | Unity Addressables | Unity Technologies | Unity Companion License | https://docs.unity3d.com/Packages/com.unity.addressables@latest |
 | Unity Localization | Unity Technologies | Unity Companion License | https://docs.unity3d.com/Packages/com.unity.localization@latest |
+| Unity Mobile Notifications | Unity Technologies | Unity Companion License | https://docs.unity3d.com/Packages/com.unity.mobile.notifications@latest |
+| Unity Recorder (editor only) | Unity Technologies | Unity Companion License | https://docs.unity3d.com/Packages/com.unity.recorder@latest |
+| Material Symbols (icons) | Google | Apache License 2.0 | https://github.com/google/material-design-icons |
 | Firebase SDK | Google | Apache License 2.0 | https://firebase.google.com/terms |
 | Google Play Games plugin for Unity | Google | Apache License 2.0 | https://github.com/playgameservices/play-games-plugin-for-unity |
 
@@ -49,13 +52,13 @@ notice. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
 Copyright holders: hadashiA (VContainer); Cysharp, Inc. (R3, UniTask,
 MemoryPack); Denis Rizov (NaughtyAttributes).
 
-### Apache License 2.0 (Firebase SDK, Google Play Games plugin)
+### Apache License 2.0 (Firebase SDK, Google Play Games plugin, Material Symbols)
 
 Licensed under the Apache License, Version 2.0. You may not use these files
 except in compliance with the License. See
 https://www.apache.org/licenses/LICENSE-2.0 for the full text.
 
-### Unity Companion License (TextMesh Pro, Addressables, Localization)
+### Unity Companion License (TextMesh Pro, Addressables, Localization, Mobile Notifications, Recorder)
 
 Bundled with the Unity Editor / distributed via the Unity Package Manager under
 the Unity Companion License. See

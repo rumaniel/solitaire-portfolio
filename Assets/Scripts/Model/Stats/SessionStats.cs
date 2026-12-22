@@ -11,6 +11,10 @@ namespace Model.Stats
         public bool IsWon;
         public bool IsFinished;
 
+        /// <summary>Null when the game came from a save written before traces existed: its undos and reveals are
+        /// unknown, not zero.</summary>
+        public RunTrace Trace;
+
         public SessionStats Snapshot() => (SessionStats)MemberwiseClone();
     }
 }

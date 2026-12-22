@@ -24,13 +24,16 @@ namespace Component.Card
 
         [Header("Reject Shake")]
         [SerializeField] private float shakeDuration = 0.3f;
-        [SerializeField] private float shakeIntensity = 8f;
+        [SerializeField] private float shakeIntensity = 12f;
         [SerializeField] private int shakeOscillations = 3;
 
         [Header("Hint Preview")]
         [SerializeField] private float previewOutDuration = 0.25f;
         [SerializeField] private float previewFadeDuration = 0.15f;
         [SerializeField] private float previewGhostAlpha = 0.8f;
+
+        /// <summary>True while a moved card is still on its way; the card it stands for shows itself when it lands.</summary>
+        public bool IsAnimating => activeGhosts.Count > 0;
 
         private CancellationTokenSource masterCts;
         private readonly List<GameObject> activeGhosts = new();
@@ -65,17 +68,8 @@ namespace Component.Card
         /// </summary>
         public void AnimateMove(PlayingCard card, bool faceUp, Vector3 fromWorld, Vector3 toWorld,
             System.Action onComplete = null)
-            => AnimateMove(card, faceUp, fromWorld, toWorld, moveDuration, onComplete);
-
-        /// <summary>
-        /// Same as <see cref="AnimateMove(PlayingCard,bool,Vector3,Vector3,System.Action)"/> but
-        /// with an explicit per-call duration. Used by the win cascade where the default 0.2s
-        /// would push 52 ghosts off-screen in 2 frames before the player can register them.
-        /// </summary>
-        public void AnimateMove(PlayingCard card, bool faceUp, Vector3 fromWorld, Vector3 toWorld,
-            float duration, System.Action onComplete = null)
         {
-            AnimateMoveInternalAsync(card, faceUp, fromWorld, toWorld, duration, onComplete, masterCts.Token).Forget();
+            AnimateMoveInternalAsync(card, faceUp, fromWorld, toWorld, onComplete, masterCts.Token).Forget();
         }
 
         /// <summary>
@@ -190,7 +184,6 @@ namespace Component.Card
         private async UniTaskVoid AnimateMoveInternalAsync(
             PlayingCard card, bool faceUp,
             Vector3 fromWorld, Vector3 toWorld,
-            float duration,
             System.Action onComplete,
             CancellationToken ct)
         {
@@ -206,11 +199,11 @@ namespace Component.Card
                 var rt = ghost.GetComponent<RectTransform>();
                 float elapsed = 0f;
 
-                while (elapsed < duration)
+                while (elapsed < moveDuration)
                 {
                     ct.ThrowIfCancellationRequested();
                     elapsed += Time.deltaTime;
-                    float t = Mathf.Clamp01(elapsed / duration);
+                    float t = Mathf.Clamp01(elapsed / moveDuration);
                     float curved = moveEase != null ? moveEase.Evaluate(t) : t;
                     rt.position = Vector3.Lerp(fromWorld, toWorld, curved);
                     await UniTask.Yield(ct);

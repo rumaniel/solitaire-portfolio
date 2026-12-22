@@ -1,9 +1,11 @@
+using Component.Helpers;
 using Data.Game;
 using Model.Game;
 using R3;
 using Shared;
 using TMPro;
 using UnityEngine;
+using UnityEngine.Localization.Components;
 using UnityEngine.UI;
 
 namespace Scene.Lobby.View
@@ -21,7 +23,8 @@ namespace Scene.Lobby.View
 
         [Header("Continue Badge")]
         [SerializeField] private CanvasGroup continueBadge;
-        [SerializeField] private TMP_Text continueBadgeText;
+        [Tooltip("The badge text's own event. Its string needs a 'time' variable.")]
+        [SerializeField] private LocalizeStringEvent continueBadgeLocalizer;
 
         [Header("Coming Soon")]
         [SerializeField] private CanvasGroup comingSoonOverlay;
@@ -64,11 +67,7 @@ namespace Scene.Lobby.View
                 return;
 
             continueBadge.alpha = 1f;
-            if (continueBadgeText != null)
-            {
-                var time = TimeFormatHelper.Format(elapsedSeconds);
-                continueBadgeText.SetText($"Continue · {time}");
-            }
+            continueBadgeLocalizer.SetStringVar("time", TimeFormatHelper.Format(elapsedSeconds));
         }
 
         public void HideContinueBadge()

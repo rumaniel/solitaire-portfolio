@@ -13,7 +13,14 @@
         "GUID:26845efb0a4c32b41805c378a317b1c3",
         "GUID:eec0964c48f6f4e40bc3ec2257ccf8c5",
         "GUID:6055be8ebefd69e48b49212b09b47b2f",
-        "GUID:9e24947de15b9834991c9d8411ea37cf"
+        "GUID:9e24947de15b9834991c9d8411ea37cf",
+        "GUID:498379050a8343c469c361ec182f105d",
+        "GUID:ee8f9324eb0e1c2499f7011010a2c1ea",
+        "GUID:790567f638fb34e6ebbe777bbef6c9a6",
+        "GUID:847b179520b009e4c8d15c296b1cbf35",
+        "GUID:832a8ef6e615e9a41a5076e1c9a43782",
+        "GUID:c86bef3fa80bd0041af06556a52f21f7",
+        "GUID:69448af7b92c7f342b298e06a37122aa"
     ],
     "includePlatforms": [
         "Editor"
